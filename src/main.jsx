@@ -78,9 +78,21 @@ const EXTRA_ENGINEERING_DIRECTORIES = [
     locale: 'en',
   },
   {
-    name: 'Tech Interview Handbook (Behavioral, SQL & CS)',
-    url: 'https://github.com/yangshun/tech-interview-handbook',
-    description: 'Curated interview guides covering behavioral STAR prep, CS fundamentals, and study plans.',
+    name: 'Tech Interview Handbook — Algorithms & DSA Docs',
+    url: 'https://github.com/yangshun/tech-interview-handbook/tree/main/apps/website/contents/algorithms',
+    description: 'Topic-by-topic DSA cheatsheets (Arrays, Trees, Graphs, DP, Heaps, Tries, Sorting, and Complexity).',
+    locale: 'en',
+  },
+  {
+    name: 'Tech Interview Handbook — Behavioral Questions',
+    url: 'https://github.com/yangshun/tech-interview-handbook/blob/main/apps/website/contents/behavioral-interview-questions.md',
+    description: 'Curated behavioral interview questions, STAR framework answers, and leadership prompts.',
+    locale: 'en',
+  },
+  {
+    name: 'Tech Interview Handbook — Full Interview Contents',
+    url: 'https://github.com/yangshun/tech-interview-handbook/tree/main/apps/website/contents',
+    description: 'Complete interview preparation folder covering behavioral rubrics, resumes, cheatsheets, and negotiation.',
     locale: 'en',
   },
 ];

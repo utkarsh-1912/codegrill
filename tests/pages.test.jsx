@@ -5,7 +5,7 @@ import { AuthPage } from '../src/AuthPage.jsx';
 import { ProfilePage } from '../src/ProfilePage.jsx';
 import { PublicPortfolioPage } from '../src/PublicPortfolioPage.jsx';
 import { SheetsPage } from '../src/SheetsPage.jsx';
-import { RichTextInterpreter, replaceEmojiShortcodes } from '../src/RichTextInterpreter.jsx';
+import { RichTextInterpreter, replaceEmojiShortcodes, stripMdxBoilerplate } from '../src/RichTextInterpreter.jsx';
 import { BUILTIN_SHEETS } from '../src/sheets.mjs';
 
 const SAMPLE_CATEGORIES = [
@@ -176,5 +176,37 @@ describe('RichTextInterpreter emoji shortcodes', () => {
     render(<RichTextInterpreter content={'Ship it :+1: `:rocket:` :fire:'} />);
     expect(screen.getByText(/Ship it 👍/)).toBeInTheDocument();
     expect(screen.getByText(':rocket:')).toBeInTheDocument();
+  });
+
+  it('strips Docusaurus/MDX ad & course imports and empty Recommended courses sections while preserving code blocks', () => {
+    const sample = [
+      "import InDocAd from './_components/InDocAd';",
+      "import AlgorithmCourses from '../_courses/AlgorithmCourses.md';",
+      '',
+      '## Array Cheatsheet',
+      '',
+      '<InDocAd />',
+      '',
+      'Use two pointers for sorted arrays.',
+      '',
+      '```js',
+      "import { sort } from './utils';",
+      '```',
+      '',
+      '## Recommended courses',
+      '',
+      '<AlgorithmCourses />',
+      '',
+      '## Practice questions',
+      '',
+      '- Two Sum',
+    ].join('\n');
+
+    const cleaned = stripMdxBoilerplate(sample);
+    expect(cleaned).not.toContain('InDocAd');
+    expect(cleaned).not.toContain('AlgorithmCourses');
+    expect(cleaned).not.toContain('Recommended courses');
+    expect(cleaned).toContain("import { sort } from './utils';");
+    expect(cleaned).toContain('## Practice questions');
   });
 });

@@ -49,8 +49,13 @@ export const EXTRA_TRACK_MODULES = [
           },
           {
             platform: 'github',
-            title: 'yangshun/tech-interview-handbook — Study Guide',
-            url: 'https://github.com/yangshun/tech-interview-handbook/blob/main/README.md',
+            title: 'yangshun/tech-interview-handbook — Algorithms Cheatsheets (Folder)',
+            url: 'https://github.com/yangshun/tech-interview-handbook/tree/main/apps/website/contents/algorithms',
+          },
+          {
+            platform: 'github',
+            title: 'yangshun/tech-interview-handbook — Coding Interview Cheatsheet',
+            url: 'https://github.com/yangshun/tech-interview-handbook/blob/main/apps/website/contents/coding-interview-cheatsheet.md',
           },
         ],
       },
@@ -88,6 +93,21 @@ export const EXTRA_TRACK_MODULES = [
             platform: 'codegrill',
             title: 'Codegrill Docs — Behavioral STAR+R Leadership Playbook',
             url: '/docs/dsa/patterns-and-behavioral.md',
+          },
+          {
+            platform: 'github',
+            title: 'yangshun/tech-interview-handbook — Behavioral Interview Questions',
+            url: 'https://github.com/yangshun/tech-interview-handbook/blob/main/apps/website/contents/behavioral-interview-questions.md',
+          },
+          {
+            platform: 'github',
+            title: 'yangshun/tech-interview-handbook — Behavioral Guide & STAR',
+            url: 'https://github.com/yangshun/tech-interview-handbook/blob/main/apps/website/contents/behavioral-interview.md',
+          },
+          {
+            platform: 'github',
+            title: 'yangshun/tech-interview-handbook — Questions to Ask Interviewers',
+            url: 'https://github.com/yangshun/tech-interview-handbook/blob/main/apps/website/contents/final-questions.md',
           },
           {
             platform: 'github',

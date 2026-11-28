@@ -93,6 +93,7 @@ async function fetchGitHubDirectory(owner, repo, ref, dirPath, rawUrl, signal) {
     throw new Error('GitHub Contents API did not return a directory listing');
   }
   const entries = list
+    .filter((entry) => !/^_/.test(String(entry?.name || '')))
     .slice(0, 150)
     .sort((a, b) => {
       if (a.type !== b.type) return a.type === 'dir' ? -1 : 1;

@@ -833,8 +833,86 @@ function stripYamlFrontmatter(rawText) {
   return parts.join('\n\n') || body;
 }
 
+export function stripMdxBoilerplate(rawText) {
+  const lines = String(rawText || '').replace(/\r\n?/g, '\n').split('\n');
+  const out = [];
+  let inFence = false;
+  let fenceChar = '';
+  let inAdmonition = false;
+
+  for (let i = 0; i < lines.length; i += 1) {
+    const line = lines[i];
+    const trimmed = line.trim();
+
+    // Preserve everything inside fenced code blocks untouched
+    const fenceMatch = /^(`{3,}|~{3,})/.exec(trimmed);
+    if (fenceMatch) {
+      if (!inFence) {
+        inFence = true;
+        fenceChar = fenceMatch[1][0];
+      } else if (trimmed.startsWith(fenceChar.repeat(3))) {
+        inFence = false;
+        fenceChar = '';
+      }
+      out.push(line);
+      continue;
+    }
+    if (inFence) {
+      out.push(line);
+      continue;
+    }
+
+    // Strip MDX import/export statements (e.g. AlgorithmCourses, InDocAd, @site components)
+    if (/^(?:import|export)\s+(?:[\s\S]*?\s+from\s+['"][^'"]+['"]|['"][^'"]+['"])\s*;?\s*$/.test(trimmed)) {
+      continue;
+    }
+
+    // Strip standalone PascalCase MDX/JSX component tags (e.g. <InDocAd />, <AlgorithmCourses />)
+    if (/^<[A-Z][A-Za-z0-9]*(?:\s+[^>]*)?\s*\/?>(?:\s*<\/[A-Z][A-Za-z0-9]*>)?$/.test(trimmed)) {
+      continue;
+    }
+
+    // Convert Docusaurus admonition fences (:::note / :::tip / :::info / :::caution / :::danger)
+    const admOpen = /^:::(note|tip|info|caution|warning|danger)(?:\s+(.*))?$/i.exec(trimmed);
+    if (admOpen) {
+      inAdmonition = true;
+      const label = (admOpen[2] || admOpen[1]).trim();
+      out.push(`> **${label.charAt(0).toUpperCase()}${label.slice(1)}**`);
+      continue;
+    }
+    if (inAdmonition && trimmed === ':::') {
+      inAdmonition = false;
+      out.push('');
+      continue;
+    }
+    if (inAdmonition) {
+      out.push(trimmed ? `> ${line}` : '>');
+      continue;
+    }
+
+    out.push(line);
+  }
+
+  // Drop headings like "## Recommended courses" if stripping MDX components left them empty
+  const finalLines = [];
+  for (let i = 0; i < out.length; i += 1) {
+    const trimmed = out[i].trim();
+    if (/^#{1,6}\s+(?:recommended\s+courses|sponsored|advertisement)s?\s*$/i.test(trimmed)) {
+      let nextIdx = i + 1;
+      while (nextIdx < out.length && !out[nextIdx].trim()) nextIdx += 1;
+      const nextLine = nextIdx < out.length ? out[nextIdx].trim() : '';
+      if (!nextLine || /^#{1,6}\s+/.test(nextLine)) {
+        continue;
+      }
+    }
+    finalLines.push(out[i]);
+  }
+
+  return finalLines.join('\n').replace(/\n{3,}/g, '\n\n').trim();
+}
+
 function parseRichBlocks(rawText, isPlainText = false) {
-  const cleanedRaw = isPlainText ? rawText : stripYamlFrontmatter(rawText);
+  const cleanedRaw = isPlainText ? rawText : stripMdxBoilerplate(stripYamlFrontmatter(rawText));
   const normalized = isPlainText
     ? String(cleanedRaw || '').replace(/\r\n?/g, '\n')
     : normalizeHtmlBlocks(cleanedRaw);

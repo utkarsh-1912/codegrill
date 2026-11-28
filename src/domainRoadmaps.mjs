@@ -315,7 +315,7 @@ export const DOMAIN_TOPICS = {
       ],
       interviewPrompts: ['Find the 2nd highest salary per department', 'Compute 7-day rolling active user retention'],
       resources: [
-        { title: 'Tech Interview Handbook — Engineering Guides', url: 'https://github.com/yangshun/tech-interview-handbook/blob/main/README.md', platform: 'GitHub' },
+        { title: 'Tech Interview Handbook — Coding Interview Cheatsheet', url: 'https://github.com/yangshun/tech-interview-handbook/blob/main/apps/website/contents/coding-interview-cheatsheet.md', platform: 'GitHub' },
       ],
     },
     {
@@ -408,7 +408,7 @@ export const DOMAIN_TOPICS = {
       ],
       interviewPrompts: ['Solve Dining Philosophers without deadlock or starvation'],
       resources: [
-        { title: 'Tech Interview Handbook — CS Fundamentals', url: 'https://github.com/yangshun/tech-interview-handbook/blob/main/README.md', platform: 'GitHub' },
+        { title: 'Tech Interview Handbook — Coding Interview Techniques', url: 'https://github.com/yangshun/tech-interview-handbook/blob/main/apps/website/contents/coding-interview-techniques.md', platform: 'GitHub' },
       ],
     },
     {
@@ -486,7 +486,9 @@ export const DOMAIN_TOPICS = {
       ],
       interviewPrompts: ['Tell me about your most technically challenging project'],
       resources: [
-        { title: 'Tech Interview Handbook — Behavioral Guide', url: 'https://github.com/yangshun/tech-interview-handbook/blob/main/README.md', platform: 'GitHub' },
+        { title: 'Tech Interview Handbook — Behavioral Guide', url: 'https://github.com/yangshun/tech-interview-handbook/blob/main/apps/website/contents/behavioral-interview.md', platform: 'GitHub' },
+        { title: 'Tech Interview Handbook — Behavioral Rubrics', url: 'https://github.com/yangshun/tech-interview-handbook/blob/main/apps/website/contents/behavioral-interview-rubrics.md', platform: 'GitHub' },
+        { title: 'Tech Interview Handbook — Self-Introduction', url: 'https://github.com/yangshun/tech-interview-handbook/blob/main/apps/website/contents/self-introduction.md', platform: 'GitHub' },
       ],
     },
     {
@@ -501,7 +503,9 @@ export const DOMAIN_TOPICS = {
       ],
       interviewPrompts: ['Tell me about a time you disagreed with a senior engineer or PM', 'Describe a production incident you owned'],
       resources: [
-        { title: 'Tech Interview Handbook — Behavioral Questions', url: 'https://github.com/yangshun/tech-interview-handbook/blob/main/README.md', platform: 'GitHub' },
+        { title: 'Tech Interview Handbook — Behavioral Questions', url: 'https://github.com/yangshun/tech-interview-handbook/blob/main/apps/website/contents/behavioral-interview-questions.md', platform: 'GitHub' },
+        { title: 'Tech Interview Handbook — Senior Behavioral Guide', url: 'https://github.com/yangshun/tech-interview-handbook/blob/main/apps/website/contents/behavioral-interview-senior-candidates.md', platform: 'GitHub' },
+        { title: 'Tech Interview Handbook — Questions to Ask Interviewers', url: 'https://github.com/yangshun/tech-interview-handbook/blob/main/apps/website/contents/final-questions.md', platform: 'GitHub' },
       ],
     },
   ],
