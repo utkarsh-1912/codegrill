@@ -838,6 +838,9 @@ export function stripMdxBoilerplate(rawText, sourceUrl = '') {
   const isSystemDesignPrimer =
     /donnemartin\/system-design-primer/i.test(String(sourceUrl || ''))
     || /donnemartin\/system-design-primer|Copyright\s+2017\s+Donne\s+Martin/i.test(sourceStr);
+  const isAshishRepo =
+    /ashishps1\/awesome-/i.test(String(sourceUrl || ''))
+    || /blog\.algomaster\.io/i.test(sourceStr);
 
   const lines = sourceStr.replace(/\r\n?/g, '\n').split('\n');
   const out = [];
@@ -868,11 +871,15 @@ export function stripMdxBoilerplate(rawText, sourceUrl = '') {
       continue;
     }
 
-    // Check heading boundaries for skipped repo-meta sections (e.g. Contact info / License on system-design-primer)
+    // Check heading boundaries for skipped repo-meta sections
     const headingMatch = /^(#{1,6})\s+(.+?)\s*$/.exec(trimmed);
     if (headingMatch) {
       const level = headingMatch[1].length;
-      const headingTitle = headingMatch[2].replace(/[*_`]/g, '').trim();
+      // Normalize heading title by stripping markdown formatting and leading emojis/symbols
+      const headingTitle = headingMatch[2]
+        .replace(/[*_`]/g, '')
+        .replace(/^[^\p{L}\p{N}]+/u, '')
+        .trim();
       if (skipSectionLevel && level <= skipSectionLevel) {
         skipSectionLevel = 0;
       }
@@ -880,8 +887,16 @@ export function stripMdxBoilerplate(rawText, sourceUrl = '') {
         skipSectionLevel = level;
         continue;
       }
+      if (isAshishRepo && /^(?:newsletter|additional\s+resources|contributing)$/i.test(headingTitle)) {
+        skipSectionLevel = level;
+        continue;
+      }
     }
     if (skipSectionLevel) {
+      continue;
+    }
+
+    if (isAshishRepo && /if you find this resource helpful.*give it a star/i.test(trimmed)) {
       continue;
     }
 

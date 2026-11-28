@@ -250,4 +250,30 @@ describe('RichTextInterpreter emoji shortcodes', () => {
     const link = screen.getByRole('link', { name: 'Source: Why use a CDN' });
     expect(link).toHaveAttribute('href', 'https://www.creative-artworks.eu/why-use-a-content-delivery-network-cdn/');
   });
+
+  it('hides Newsletter, Additional resources, and Contributing sections for ashishps1/awesome-low-level-design', () => {
+    const lldUrl = 'https://github.com/ashishps1/awesome-low-level-design/blob/main/README.md';
+    const sample = [
+      '## Design Problems',
+      '- Parking Lot',
+      '',
+      '## 📩 Newsletter',
+      '[AlgoMaster Newsletter](https://blog.algomaster.io/)',
+      '',
+      '## Additional resources',
+      '- [Coursera - Object-Oriented Design](https://www.coursera.org/learn/object-oriented-design)',
+      '',
+      '## 🤝 Contributing',
+      'Contributions are welcome!',
+      'If you find this resource helpful, please give it a star and share it with others!',
+    ].join('\n');
+
+    const cleaned = stripMdxBoilerplate(sample, lldUrl);
+    expect(cleaned).toContain('## Design Problems');
+    expect(cleaned).toContain('- Parking Lot');
+    expect(cleaned).not.toContain('AlgoMaster Newsletter');
+    expect(cleaned).not.toContain('Additional resources');
+    expect(cleaned).not.toContain('Contributing');
+    expect(cleaned).not.toContain('give it a star');
+  });
 });
