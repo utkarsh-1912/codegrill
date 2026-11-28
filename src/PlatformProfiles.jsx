@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { Badge, Button, Card } from '@utkristi/ui';
+import { Button, Card } from '@utkristi/ui';
 import {
   Edit3, ExternalLink, Link2, Plus, RefreshCw, Trash2, Trophy, X,
 } from 'lucide-react';
@@ -31,42 +31,50 @@ export function PlatformProfiles({
   const [syncingId, setSyncingId] = useState(null);
   const [syncingAll, setSyncingAll] = useState(false);
   const [statusNote, setStatusNote] = useState('');
-  const autoSyncedRef = useRef(false);
+  const autoSyncedKeysRef = useRef(new Set());
+  const latestProfilesRef = useRef(linkedProfiles);
+  const mountedRef = useRef(true);
 
-  // Auto-sync linked profiles on load if stats are missing or older than 15 minutes
+  latestProfilesRef.current = linkedProfiles;
+
   useEffect(() => {
-    if (autoSyncedRef.current) return;
-    const entries = Object.values(linkedProfiles || {}).filter(Boolean);
-    if (!entries.length) return;
-    const staleThresholdMs = 15 * 60 * 1000;
-    const now = Date.now();
-    const needsSync = entries.filter((e) => {
-      const missing = e.solved == null && e.rating == null && e.extraCount == null;
-      const stale = !e.syncedAt || (now - Date.parse(e.syncedAt)) > staleThresholdMs;
-      return missing || stale;
-    });
-    if (!needsSync.length) return;
-    autoSyncedRef.current = true;
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
-    let cancelled = false;
+  // Automatically sync linked profiles once per Profile page visit (and whenever new handles hydrate)
+  useEffect(() => {
+    const entries = Object.values(linkedProfiles || {}).filter((e) => e && e.platform && e.handle);
+    if (!entries.length) return;
+    const toSync = entries.filter((e) => !autoSyncedKeysRef.current.has(`${e.platform}:${e.handle}`));
+    if (!toSync.length) return;
+    for (const e of toSync) {
+      autoSyncedKeysRef.current.add(`${e.platform}:${e.handle}`);
+    }
+
     setSyncingAll(true);
     Promise.all(
-      needsSync.map(async (entry) => {
+      toSync.map(async (entry) => {
         const res = await syncPlatformProfile(entry.platform, entry.handle, apiBaseUrl);
         return { entry, res };
       }),
     ).then((results) => {
-      if (cancelled) return;
+      if (!mountedRef.current) return;
       let changed = false;
-      const next = { ...linkedProfiles };
+      const base = latestProfilesRef.current || {};
+      const next = { ...base };
       for (const { entry, res } of results) {
+        const current = next[entry.platform];
+        if (!current || current.handle !== entry.handle) continue;
         if (res?.ok && res.stats) {
           next[entry.platform] = {
-            ...entry,
+            ...current,
             ...res.stats,
-            solved: res.stats.solved ?? entry.solved,
-            rating: res.stats.rating ?? entry.rating,
-            rank: res.stats.rank || entry.rank,
+            solved: res.stats.solved ?? current.solved,
+            rating: res.stats.rating ?? current.rating,
+            rank: res.stats.rank || current.rank,
             syncedAt: res.syncedAt || new Date().toISOString(),
             source: 'live',
           };
@@ -74,11 +82,11 @@ export function PlatformProfiles({
         }
       }
       setSyncingAll(false);
-      if (changed) onSaveProfiles(next);
+      if (changed) onSaveProfiles?.(next);
+    }).catch(() => {
+      if (mountedRef.current) setSyncingAll(false);
     });
-
-    return () => { cancelled = true; };
-  }, [linkedProfiles, apiBaseUrl]);
+  }, [linkedProfiles, apiBaseUrl, onSaveProfiles]);
 
   const summary = useMemo(
     () => computeCombinedProfileStats(linkedProfiles, codegrillSolved),
@@ -389,9 +397,36 @@ export function PlatformProfiles({
                       </a>
                     </div>
                   </div>
-                  <Badge variant="outlined">
-                    {entry.source === 'live' ? t.liveBadge : t.manualBadge}
-                  </Badge>
+                  <div className="profile-card-actions">
+                    <button
+                      type="button"
+                      className="icon-btn"
+                      onClick={() => handleSyncOne(meta.id)}
+                      disabled={isSyncing}
+                      aria-label={t.syncOne}
+                      title={t.syncOne}
+                    >
+                      <RefreshCw size={14} className={isSyncing ? 'spin-icon' : ''} aria-hidden="true" />
+                    </button>
+                    <button
+                      type="button"
+                      className="icon-btn"
+                      onClick={() => openLinkForm(meta.id)}
+                      aria-label={t.editProfile}
+                      title={t.editProfile}
+                    >
+                      <Edit3 size={14} aria-hidden="true" />
+                    </button>
+                    <button
+                      type="button"
+                      className="icon-btn"
+                      onClick={() => handleUnlink(meta.id)}
+                      aria-label={t.unlinkProfile}
+                      title={t.unlinkProfile}
+                    >
+                      <Trash2 size={14} aria-hidden="true" />
+                    </button>
+                  </div>
                 </div>
 
                 <div className="profile-card-stats">
@@ -437,37 +472,6 @@ export function PlatformProfiles({
                     )}
                   </div>
                 )}
-
-                <div className="profile-card-footer">
-                  <button
-                    type="button"
-                    className="icon-btn"
-                    onClick={() => handleSyncOne(meta.id)}
-                    disabled={isSyncing}
-                    aria-label={t.syncOne}
-                    title={t.syncOne}
-                  >
-                    <RefreshCw size={14} className={isSyncing ? 'spin-icon' : ''} aria-hidden="true" />
-                  </button>
-                  <button
-                    type="button"
-                    className="icon-btn"
-                    onClick={() => openLinkForm(meta.id)}
-                    aria-label={t.editProfile}
-                    title={t.editProfile}
-                  >
-                    <Edit3 size={14} aria-hidden="true" />
-                  </button>
-                  <button
-                    type="button"
-                    className="icon-btn"
-                    onClick={() => handleUnlink(meta.id)}
-                    aria-label={t.unlinkProfile}
-                    title={t.unlinkProfile}
-                  >
-                    <Trash2 size={14} aria-hidden="true" />
-                  </button>
-                </div>
               </Card>
             );
           })}
