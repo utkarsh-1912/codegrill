@@ -209,4 +209,35 @@ describe('RichTextInterpreter emoji shortcodes', () => {
     expect(cleaned).toContain("import { sort } from './utils';");
     expect(cleaned).toContain('## Practice questions');
   });
+
+  it('hides translation bar, Contact info, and License boilerplate for donnemartin/system-design-primer', () => {
+    const primerUrl = 'https://github.com/donnemartin/system-design-primer/blob/master/README.md';
+    const sample = [
+      '[English](https://github.com/donnemartin/system-design-primer/blob/master/README.md) ∙ [日本語](https://github.com/donnemartin/system-design-primer/blob/master/README-ja.md) | [Add Translation](https://github.com/donnemartin/system-design-primer/issues/28)',
+      'Help [translate](https://github.com/donnemartin/system-design-primer/blob/master/TRANSLATIONS.md) this guide!',
+      '',
+      '## System Design Topics',
+      'Performance vs scalability.',
+      '',
+      '## Contact info',
+      'Feel free to contact me to discuss any issues, questions, or comments.',
+      'My contact info can be found on my [GitHub page](https://github.com/donnemartin).',
+      '',
+      '## License',
+      'I am providing code and resources in this repository to you under an open source license.',
+      '```text',
+      'Copyright 2017 Donne Martin Creative Commons Attribution 4.0 International License (CC BY 4.0)',
+      '```',
+    ].join('\n');
+
+    const cleaned = stripMdxBoilerplate(sample, primerUrl);
+    expect(cleaned).toContain('## System Design Topics');
+    expect(cleaned).toContain('Performance vs scalability.');
+    expect(cleaned).not.toContain('Add Translation');
+    expect(cleaned).not.toContain('TRANSLATIONS.md');
+    expect(cleaned).not.toContain('Contact info');
+    expect(cleaned).not.toContain('Feel free to contact me');
+    expect(cleaned).not.toContain('## License');
+    expect(cleaned).not.toContain('Copyright 2017 Donne Martin');
+  });
 });

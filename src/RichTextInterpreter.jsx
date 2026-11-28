@@ -833,18 +833,24 @@ function stripYamlFrontmatter(rawText) {
   return parts.join('\n\n') || body;
 }
 
-export function stripMdxBoilerplate(rawText) {
-  const lines = String(rawText || '').replace(/\r\n?/g, '\n').split('\n');
+export function stripMdxBoilerplate(rawText, sourceUrl = '') {
+  const sourceStr = String(rawText || '');
+  const isSystemDesignPrimer =
+    /donnemartin\/system-design-primer/i.test(String(sourceUrl || ''))
+    || /donnemartin\/system-design-primer|Copyright\s+2017\s+Donne\s+Martin/i.test(sourceStr);
+
+  const lines = sourceStr.replace(/\r\n?/g, '\n').split('\n');
   const out = [];
   let inFence = false;
   let fenceChar = '';
   let inAdmonition = false;
+  let skipSectionLevel = 0;
 
   for (let i = 0; i < lines.length; i += 1) {
     const line = lines[i];
     const trimmed = line.trim();
 
-    // Preserve everything inside fenced code blocks untouched
+    // Preserve everything inside fenced code blocks untouched (unless inside a skipped repo-meta section)
     const fenceMatch = /^(`{3,}|~{3,})/.exec(trimmed);
     if (fenceMatch) {
       if (!inFence) {
@@ -854,11 +860,40 @@ export function stripMdxBoilerplate(rawText) {
         inFence = false;
         fenceChar = '';
       }
-      out.push(line);
+      if (!skipSectionLevel) out.push(line);
       continue;
     }
     if (inFence) {
-      out.push(line);
+      if (!skipSectionLevel) out.push(line);
+      continue;
+    }
+
+    // Check heading boundaries for skipped repo-meta sections (e.g. Contact info / License on system-design-primer)
+    const headingMatch = /^(#{1,6})\s+(.+?)\s*$/.exec(trimmed);
+    if (headingMatch) {
+      const level = headingMatch[1].length;
+      const headingTitle = headingMatch[2].replace(/[*_`]/g, '').trim();
+      if (skipSectionLevel && level <= skipSectionLevel) {
+        skipSectionLevel = 0;
+      }
+      if (isSystemDesignPrimer && /^(?:contact\s+info|license)$/i.test(headingTitle)) {
+        skipSectionLevel = level;
+        continue;
+      }
+    }
+    if (skipSectionLevel) {
+      continue;
+    }
+
+    // Strip system-design-primer language switcher & translation callout lines
+    if (
+      isSystemDesignPrimer
+      && (
+        (/README-ja\.md|README-zh-Hans\.md|Add Translation/i.test(trimmed) && /[∙|]/.test(trimmed))
+        || /^Help\s+\[translate\]\([^)]*TRANSLATIONS\.md\)\s+this\s+guide!?$/i.test(trimmed)
+        || /TRANSLATIONS\.md/i.test(trimmed) && /translate/i.test(trimmed)
+      )
+    ) {
       continue;
     }
 
@@ -911,8 +946,8 @@ export function stripMdxBoilerplate(rawText) {
   return finalLines.join('\n').replace(/\n{3,}/g, '\n\n').trim();
 }
 
-function parseRichBlocks(rawText, isPlainText = false) {
-  const cleanedRaw = isPlainText ? rawText : stripMdxBoilerplate(stripYamlFrontmatter(rawText));
+function parseRichBlocks(rawText, isPlainText = false, sourceUrl = '') {
+  const cleanedRaw = isPlainText ? rawText : stripMdxBoilerplate(stripYamlFrontmatter(rawText), sourceUrl);
   const normalized = isPlainText
     ? String(cleanedRaw || '').replace(/\r\n?/g, '\n')
     : normalizeHtmlBlocks(cleanedRaw);
@@ -1306,8 +1341,8 @@ function CodeBlock({ language, content }) {
 export function RichTextInterpreter({ content, format = 'markdown', sourceUrl, onOpenLink }) {
   const [rawMode, setRawMode] = useState(false);
   const blocks = useMemo(
-    () => parseRichBlocks(content, format === 'text'),
-    [content, format],
+    () => parseRichBlocks(content, format === 'text', sourceUrl),
+    [content, format, sourceUrl],
   );
   const inlineOpts = { sourceUrl, onOpenLink };
 
