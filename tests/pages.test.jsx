@@ -240,4 +240,14 @@ describe('RichTextInterpreter emoji shortcodes', () => {
     expect(cleaned).not.toContain('## License');
     expect(cleaned).not.toContain('Copyright 2017 Donne Martin');
   });
+
+  it('renders unquoted HTML anchor href attributes as clickable links', () => {
+    render(
+      <RichTextInterpreter
+        content="<a href=https://www.creative-artworks.eu/why-use-a-content-delivery-network-cdn/>Source: Why use a CDN</a>"
+      />,
+    );
+    const link = screen.getByRole('link', { name: 'Source: Why use a CDN' });
+    expect(link).toHaveAttribute('href', 'https://www.creative-artworks.eu/why-use-a-content-delivery-network-cdn/');
+  });
 });

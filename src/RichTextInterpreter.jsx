@@ -560,9 +560,9 @@ function preprocessHtmlToMarkdown(text) {
     const alt = decodeHtmlEntities(altMatch ? (altMatch[1] || altMatch[2] || '').trim() : '');
     return `![${alt}](${src})`;
   });
-  // Convert <a ... href="...">inner</a> into Markdown [inner](href)
-  out = out.replace(/<a\b[^>]*\bhref\s*=\s*(?:"([^"]+)"|'([^']+)')[^>]*>([\s\S]*?)<\/a>/gi, (_, h1, h2, inner) => {
-    const href = decodeHtmlEntities((h1 || h2 || '').trim());
+  // Convert <a ... href="...">inner</a> (quoted or unquoted href) into Markdown [inner](href)
+  out = out.replace(/<a\b[^>]*\bhref\s*=\s*(?:"([^"]+)"|'([^']+)'|([^\s"'>]+))[^>]*>([\s\S]*?)<\/a>/gi, (_, h1, h2, h3, inner) => {
+    const href = decodeHtmlEntities((h1 || h2 || h3 || '').trim());
     const innerMd = preprocessHtmlToMarkdown(inner).trim();
     const label = decodeHtmlEntities(innerMd || href);
     return `[${label}](${href})`;
