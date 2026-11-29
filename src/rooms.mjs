@@ -15,8 +15,16 @@ export function roomsDirectory(config = defaultRoomsUrl) {
   }
 }
 
-export function roomEditor(id, directory) {
-  return directory && roomIdPattern.test(id) ? new URL('/editor/' + id, directory) : null;
+// The id the Colabs server gives Codegrill in its PROBLEM_SOURCES (see Colabs docs/integrations.md).
+export const COLABS_SOURCE_ID = (typeof import.meta !== 'undefined' && import.meta.env?.VITE_COLLAB_SOURCE_ID) || 'codegrill';
+
+// A Colabs room; with `question` (a question slug) the room imports that question from the
+// Codegrill problem source (?import=<source>:<slug>) when it opens with no problem yet.
+export function roomEditor(id, directory, { question = '', source = COLABS_SOURCE_ID } = {}) {
+  if (!directory || !roomIdPattern.test(id)) return null;
+  const url = new URL('/editor/' + id, directory);
+  if (/^[a-z0-9-]{1,120}$/.test(question || '') && /^[a-z0-9_-]{1,40}$/.test(source || '')) url.searchParams.set('import', `${source}:${question}`);
+  return url;
 }
 
 export function newRoomId() {

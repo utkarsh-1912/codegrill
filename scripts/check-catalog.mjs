@@ -80,6 +80,8 @@ const lobby = roomsDirectory();
 assert.equal(lobby.origin, 'https://utkristi-colabs.vercel.app');
 assert.match(newRoomId(), /^[a-z0-9]{8}$/);
 assert.equal(roomEditor('abc12345', lobby).href, 'https://utkristi-colabs.vercel.app/editor/abc12345');
+assert.equal(roomEditor('abc12345', lobby, { question: 'two-sum' }).href, 'https://utkristi-colabs.vercel.app/editor/abc12345?import=codegrill%3Atwo-sum');
+assert.equal(roomEditor('abc12345', lobby, { question: '../x?y' }).href, 'https://utkristi-colabs.vercel.app/editor/abc12345');
 assert.equal(roomInvite(' abc12345 ', lobby).pathname, '/editor/abc12345');
 assert.equal(roomInvite(lobby.origin + '/editor/abc12345?role=viewer', lobby).search, '?role=viewer');
 assert.equal(roomInvite(lobby.origin + '/?room=abc12345', lobby).pathname, '/editor/abc12345');

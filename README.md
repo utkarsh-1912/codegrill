@@ -123,6 +123,8 @@ npm run build   # Build production bundle to dist/
 | `/api/config` | `GET` | Public runtime configuration |
 | `/api/catalog` | `GET` | Full merged problem catalog (LeetCode, Codeforces, HackerRank) |
 | `/api/daily` | `GET` | Deterministic daily challenge problem |
+| `/api/questions` | `GET` | Question search for partner apps (`?q=&difficulty=&platform=&topic=&limit=&offset=`); partner API key when `PARTNER_API_KEYS` is set |
+| `/api/questions/:slug` | `GET` | One question: approach, complexity, reference solutions (`url` + raw `codeUrl`) and the Codegrill link |
 | `/api/progress` | `GET` / `PUT` / `DELETE` | Load, save, or reset user progress, bookmarks & notes |
 | `/api/analytics` | `GET` | Difficulty/topic mastery, streaks & revision queue |
 | `/api/sheets` | `GET` / `POST` / `DELETE` | Built-in sheets and custom user series |
@@ -132,6 +134,24 @@ npm run build   # Build production bundle to dist/
 | `/api/plugins/transcript` | `GET` | YouTube walkthrough transcript cues (`?videoId=...`) |
 
 ---
+
+## Utkristi Colabs rooms
+
+Colabs servers can list Codegrill as a **problem source**: interviewers search Codegrill's
+questions from a room's Problem card and import them. Organisers open the reference solutions
+privately, and candidates never see them. The question API (`/api/questions`) answers Colabs'
+problem-source contract (see Colabs `docs/integrations.md`).
+
+1. Pick a long random partner key and set `PARTNER_API_KEYS=<key>` here (comma-separate several).
+2. On the Colabs server, set:
+   ```
+   PROBLEM_SOURCES=[{"id":"codegrill","name":"Codegrill","url":"https://codegrill.vercel.app/api","apiKey":"<key>","codeHosts":["raw.githubusercontent.com"],"linkHosts":["codegrill.vercel.app"]}]
+   ```
+3. The **Colabs** buttons in Study rooms open `…/editor/<room>?import=codegrill:<slug>`, which
+   imports the question when the room has no problem yet. If Colabs uses another source id, set
+   `VITE_COLLAB_SOURCE_ID`.
+
+`npm run e2e:colabs` runs both together locally and checks the whole flow (see `scripts/e2e-colabs.mjs`).
 
 ## CI Pipeline
 

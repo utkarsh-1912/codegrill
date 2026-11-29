@@ -31,6 +31,7 @@ import { buildCorsHeaders } from '../server/security/cors.mjs';
 import { checkRateLimit, clearRateLimitMemory } from '../server/security/rateLimit.mjs';
 import { requireAuthenticatedUser } from '../server/middleware/auth.mjs';
 import { buildRecurringContests } from '../server/contests.mjs';
+import { githubRawUrl, questionDetail, questionPageUrl, searchQuestions } from '../src/questions.mjs';
 
 // 1. Coding platform profiles & aggregation
 assert.ok(CODING_PLATFORMS.length >= 6, 'Expected at least 6 coding platforms');
@@ -206,6 +207,37 @@ assert.equal(parseExternalPracticeUrl('https://atcoder.jp/contests/abc380/tasks/
 assert.equal(parseExternalPracticeUrl('https://www.codechef.com/problems/FLOW001').platform, 'codechef');
 assert.equal(parseExternalPracticeUrl('https://www.geeksforgeeks.org/problems/kadanes-algorithm-1587115620/1').platform, 'gfg');
 
+// 15b. Public question API mapping (used by Utkristi CoLabs rooms)
+{
+  const cats = [{ id: 'arrays-hashing', labels: { en: 'Arrays & Hashing' } }];
+  const sample = [
+    { slug: 'two-sum', leetcode_id: 1, difficulty: 'Easy', category_id: 'arrays-hashing', platform: 'leetcode', display_id: '#1',
+      problem_url: 'https://leetcode.com/problems/two-sum/', optimal_approach: 'Hash map', time_complexity: 'O(n)', space_complexity: 'O(n)',
+      translations: { en: { title: 'Two Sum' }, ja: { title: '2数の和' } },
+      solutions: { python: 'https://github.com/neetcode-gh/leetcode/blob/abc123/python/0001-two-sum.py', bad: 'http://example.com/x' } },
+    { slug: 'cf-4a-watermelon', display_id: 'CF-4A', difficulty: 'Easy', category_id: 'math', platform: 'codeforces',
+      problem_url: 'https://codeforces.com/problemset/problem/4/A', translations: { en: { title: 'Watermelon' } }, solutions: {} },
+  ];
+  assert.equal(githubRawUrl('https://github.com/o/r/blob/sha/a/b.py'), 'https://raw.githubusercontent.com/o/r/sha/a/b.py');
+  assert.equal(githubRawUrl('https://github.com/o/r/tree/sha/a'), null);
+  assert.equal(githubRawUrl('http://github.com/o/r/blob/sha/a.py'), null);
+  assert.equal(questionPageUrl('https://cg.app/', 'two-sum'), 'https://cg.app/problems?problem=two-sum');
+  assert.equal(searchQuestions(sample, cats, { q: 'two' }).total, 1);
+  assert.equal(searchQuestions(sample, cats, { q: '2数' }).questions[0].id, 'two-sum');
+  assert.equal(searchQuestions(sample, cats, { platform: 'codeforces' }).questions[0].id, 'cf-4a-watermelon');
+  assert.equal(searchQuestions(sample, cats, { platform: 'codeforces' }).questions[0].number, 'CF-4A');
+  assert.equal(searchQuestions(sample, cats, { difficulty: 'hard' }).total, 0);
+  assert.equal(searchQuestions(sample, cats, { limit: 999 }).limit, 50);
+  const summary = searchQuestions(sample, cats, { q: 'two', appUrl: 'https://cg.app' }).questions[0];
+  assert.equal(summary.topicLabel, 'Arrays & Hashing');
+  assert.equal(summary.hasSolutions, true);
+  assert.equal(summary.solutions, undefined, 'search results carry no solutions');
+  const detail = questionDetail(sample[0], cats, { appUrl: 'https://cg.app', languages: { python: 'Python' } });
+  assert.deepEqual(detail.solutions, [{ language: 'python', label: 'Python', url: sample[0].solutions.python, codeUrl: 'https://raw.githubusercontent.com/neetcode-gh/leetcode/abc123/python/0001-two-sum.py' }]);
+  assert.equal(detail.approach, 'Hash map');
+  assert.equal(detail.url, 'https://cg.app/problems?problem=two-sum');
+}
+
 // 16. API Security & Benchmark Integration Tests (in-process HTTP handler)
 clearRateLimitMemory();
 const tmpHttp = mkdtempSync(join(tmpdir(), 'codegrill-http-'));
@@ -257,6 +289,32 @@ try {
   assert.equal(healthRes.headers['referrer-policy'], 'strict-origin-when-cross-origin');
   assert.equal(healthRes.headers['access-control-allow-origin'], 'https://codegrill.vercel.app');
   assert.equal(healthRes.headers.vary, 'Origin');
+
+  // Public question API: search and one question, without sign-in even when requireAuth=true
+  const qList = await invokeApi('GET', '/api/questions?q=two%20sum&limit=5');
+  assert.equal(qList.status, 200);
+  assert.ok(qList.json.questions.some((q) => q.id === 'two-sum'));
+  assert.ok(Array.isArray(qList.json.topics) && qList.json.topics.length > 0);
+  assert.match(qList.headers['cache-control'], /public/);
+  const qOne = await invokeApi('GET', '/api/questions/two-sum');
+  assert.equal(qOne.status, 200);
+  assert.ok(qOne.json.solutions.length > 0);
+  assert.ok(qOne.json.solutions.every((s) => s.codeUrl.startsWith('https://raw.githubusercontent.com/')));
+  assert.equal((await invokeApi('GET', '/api/questions/not-a-real-question')).status, 404);
+  assert.equal((await invokeApi('GET', '/api/questions/..%2Fetc')).status, 404);
+
+  // With PARTNER_API_KEYS set, the question API needs one of the keys
+  {
+    const partnerKey = 'pk-test-0123456789abcdef';
+    const keyed = createApiHandler({ storePath: join(tmpHttp, 'store-keyed.json'), requireAuth: true, allowedOrigins: 'https://codegrill.vercel.app', partnerApiKeys: partnerKey });
+    assert.equal((await invokeApi('GET', '/api/questions?q=two', { handler: keyed })).status, 401);
+    assert.equal((await invokeApi('GET', '/api/questions/two-sum', { handler: keyed, headers: { authorization: 'Bearer wrong-key-0123456789' } })).status, 401);
+    const okList = await invokeApi('GET', '/api/questions?q=two', { handler: keyed, headers: { authorization: `Bearer ${partnerKey}` } });
+    assert.equal(okList.status, 200);
+    assert.match(okList.headers['cache-control'], /private/);
+    assert.equal((await invokeApi('GET', '/api/questions/two-sum', { handler: keyed, headers: { 'x-api-key': partnerKey } })).status, 200);
+    assert.equal((await invokeApi('GET', '/api/catalog', { handler: keyed })).status, 200, 'the rest of the API is unchanged');
+  }
 
   // Disallowed CORS origin must NOT be echoed
   const badOriginRes = await invokeApi('GET', '/api/health', {

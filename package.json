@@ -13,6 +13,7 @@
     "lint": "biome lint src server api scripts tests",
     "test": "node scripts/test-all.mjs",
     "test:ui": "vitest run",
+    "e2e:colabs": "node scripts/e2e-colabs.mjs",
     "import:roadmap": "node scripts/import-roadmap.mjs",
     "verify:directories": "node scripts/verify-directories.mjs"
   },

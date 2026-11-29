@@ -337,7 +337,7 @@ export function StudyRooms({
     }));
 
     if (openExternalOnly && directory) {
-      const extUrl = roomEditor(id, directory);
+      const extUrl = roomEditor(id, directory, { question: chosenProblem?.slug });
       if (extUrl) window.open(extUrl.href, '_blank', 'noopener,noreferrer');
       return;
     }
@@ -489,7 +489,7 @@ export function StudyRooms({
 
   // ==================== ACTIVE ROOM WORKSPACE ====================
   if (validActiveRoom) {
-    const colabsUrl = directory ? roomEditor(validActiveRoom, directory) : null;
+    const colabsUrl = directory ? roomEditor(validActiveRoom, directory, { question: roomState.problemSlug }) : null;
     const completedStages = roomState.checklist.filter(Boolean).length;
     const stagePct = Math.round((completedStages / Math.max(1, activeFormat.stages.length)) * 100);
     const timerPct = Math.max(
@@ -1287,7 +1287,7 @@ export function StudyRooms({
                 <ul className="room-recent-list">
                   {savedRooms.map((item) => {
                     const fmt = getRoomFormat(item.mode);
-                    const colabs = roomEditor(item.roomId, directory);
+                    const colabs = roomEditor(item.roomId, directory, { question: item.problemSlug });
                     return (
                       <li key={item.roomId} className="room-recent-item">
                         <button

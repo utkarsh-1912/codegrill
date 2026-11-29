@@ -16,6 +16,8 @@ import { isAuthEnforced, requireAuthenticatedUser, verifyBearerToken } from './m
 import { fetchUpcomingContests } from './contests.mjs';
 import { BUILTIN_SHEETS, normalizeCustomSheet } from '../src/sheets.mjs';
 import { mergeCatalogProblems } from '../src/externalProblems.mjs';
+import { questionDetail, searchQuestions } from '../src/questions.mjs';
+import { checkPartnerKey, parsePartnerKeys } from './security/partnerKeys.mjs';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const curriculum = JSON.parse(readFileSync(join(__dirname, '../src/roadmap.generated.json'), 'utf8'));
@@ -42,6 +44,7 @@ export function createApiHandler(configOverrides = {}) {
   const enforceAuth = configOverrides.requireAuth ?? isAuthEnforced();
   const databaseUrl = configOverrides.databaseUrl ?? process.env.DATABASE_URL ?? '';
   const workspaceApiEnabled = configOverrides.workspaceApiEnabled ?? (process.env.VERCEL !== '1' || Boolean(databaseUrl));
+  const partnerKeys = parsePartnerKeys(configOverrides.partnerApiKeys ?? process.env.PARTNER_API_KEYS);
   const plugins = createPluginRegistry(undefined, {
     cacheTtlMs: config.pluginCacheTtlMs,
     fetchTimeoutMs: config.pluginFetchTimeoutMs,
@@ -266,6 +269,43 @@ export function createApiHandler(configOverrides = {}) {
           languages: curriculum.languages,
           locales: seed.platform_metadata.supported_locales,
         });
+      }
+
+      // Question API for partner apps (a Colabs problem source): search, then one question with
+      // its reference solutions. Behind partner API keys when PARTNER_API_KEYS is set.
+      const publicAppUrl = process.env.PUBLIC_APP_URL || 'https://codegrill.vercel.app';
+      if (req.method === 'GET' && /^\/api\/questions(?:\/|$)/.test(pathname)) {
+        const verdict = checkPartnerKey(req.headers || {}, partnerKeys);
+        if (!verdict.ok) return sendJson(req, res, verdict.status, { error: verdict.error }, { 'WWW-Authenticate': 'Bearer' });
+      }
+      // Keyed answers are private to the caller; open ones may be cached by CDNs.
+      const questionCache = partnerKeys.length ? 'private, max-age=300' : 'public, max-age=300, s-maxage=3600';
+      if (req.method === 'GET' && pathname === '/api/questions') {
+        const result = searchQuestions(allProblems, curriculum.roadmap_categories, {
+          q: url.searchParams.get('q'),
+          difficulty: url.searchParams.get('difficulty'),
+          platform: url.searchParams.get('platform'),
+          topic: url.searchParams.get('topic'),
+          limit: url.searchParams.get('limit'),
+          offset: url.searchParams.get('offset'),
+          locale: url.searchParams.get('locale') || 'en',
+          appUrl: publicAppUrl,
+        });
+        return sendJson(req, res, 200, {
+          ...result,
+          topics: curriculum.roadmap_categories.map((c) => ({ id: c.id, label: c.labels?.en || c.id })),
+        }, { 'Cache-Control': questionCache });
+      }
+      const questionMatch = /^\/api\/questions\/([a-z0-9-]{1,120})$/i.exec(pathname);
+      if (req.method === 'GET' && questionMatch) {
+        const slug = questionMatch[1].toLowerCase();
+        const problem = allProblems.find((p) => p.slug === slug);
+        if (!problem) return sendJson(req, res, 404, { error: 'No such question' });
+        return sendJson(req, res, 200, questionDetail(problem, curriculum.roadmap_categories, {
+          locale: url.searchParams.get('locale') || 'en',
+          appUrl: publicAppUrl,
+          languages: curriculum.languages,
+        }), { 'Cache-Control': questionCache });
       }
 
       if (req.method === 'GET' && pathname === '/api/plugins/list') {

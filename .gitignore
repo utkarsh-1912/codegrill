@@ -6,3 +6,4 @@ dist/
 !.env.example
 src/roadmap.generated.json.tmp
 server/data/
+scripts/.e2e-shots/
