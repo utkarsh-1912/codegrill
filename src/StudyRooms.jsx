@@ -1,17 +1,14 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { Button, Card } from '@utkristi/ui';
+import { Button } from '@utkristi/ui';
 import {
   ArrowLeft,
-  ArrowRight,
   ArrowUpRight,
   BookOpen,
   Boxes,
   Check,
-  Clock,
   Code2,
   Copy,
   Download,
-  ExternalLink,
   Eye,
   FileCode2,
   Lightbulb,
@@ -20,13 +17,13 @@ import {
   Minimize2,
   Network,
   Pause,
-  Pencil,
   Play,
   Plus,
   RotateCcw,
+  Search,
   Shuffle,
   Trash2,
-  Users,
+  X,
 } from 'lucide-react';
 import {
   ROOM_FORMATS,
@@ -37,58 +34,217 @@ import {
   buildRoomNotesTemplate,
   buildRoomShareUrl,
   createDefaultRoomState,
+  defaultPromptTitle,
   getRoomFormat,
   isLegacyOrDefaultNotes,
   isValidRoomId,
   newRoomId,
   parseRoomInput,
+  pauseTimer,
   readRoomProfile,
   readRoomState,
   readSavedRooms,
   removeSavedRoom,
+  resetTimer,
   roomEditor,
   roomsDirectory,
+  settleTimer,
+  startTimer,
+  timerRemaining,
   upsertSavedRoom,
   writeRoomProfile,
   writeRoomState,
 } from './rooms.mjs';
 import { resourcesFor } from './catalog.mjs';
 import { RichTextInterpreter } from './RichTextInterpreter.jsx';
-import { SelectDropdown } from './SelectDropdown.jsx';
 import { Mascot } from './Mascot.jsx';
 import { LanguageIcon } from './LanguageIcon.jsx';
 import { getMessages } from './i18n.mjs';
+import './studyRooms.css';
+
+// Study rooms: timed mock-interview workspaces (format, exercise, notes, stages, scorecard).
+// A room lives in this browser (localStorage) and stays in step across its open tabs; to code and
+// talk together live, a room opens in Utkristi Colabs with its question already imported.
 
 const directory = roomsDirectory(import.meta.env.VITE_COLLAB_ROOMS_URL || undefined);
-
-const FORMAT_ICONS = {
-  dsa: Code2,
-  hld: Network,
-  lld: Boxes,
-  behavioral: MessageSquare,
-};
+const FORMAT_ICONS = { dsa: Code2, hld: Network, lld: Boxes, behavioral: MessageSquare };
+const DIFFICULTIES = ['Easy', 'Medium', 'Hard'];
+const TIMER_PRESETS = [15, 30, 45, 60];
 
 function formatClock(totalSeconds) {
-  const clamped = Math.max(0, Math.floor(totalSeconds));
-  const mins = Math.floor(clamped / 60);
-  const secs = clamped % 60;
-  return `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
+  const s = Math.max(0, Math.floor(totalSeconds));
+  return `${String(Math.floor(s / 60)).padStart(2, '0')}:${String(s % 60).padStart(2, '0')}`;
 }
 
 function formatRelativeTime(ts) {
   if (!ts) return '';
-  const diffMin = Math.max(0, Math.round((Date.now() - ts) / 60000));
-  if (diffMin < 1) return 'just now';
-  if (diffMin < 60) return `${diffMin}m ago`;
-  const diffHr = Math.round(diffMin / 60);
-  if (diffHr < 24) return `${diffHr}h ago`;
-  return `${Math.round(diffHr / 24)}d ago`;
+  const min = Math.max(0, Math.round((Date.now() - ts) / 60000));
+  if (min < 1) return 'just now';
+  if (min < 60) return `${min}m ago`;
+  const hr = Math.round(min / 60);
+  return hr < 24 ? `${hr}h ago` : `${Math.round(hr / 24)}d ago`;
 }
 
-function getProblemTitle(problem, locale, defaultLocale) {
-  if (!problem) return '';
-  return problem.translations?.[locale]?.title || problem.translations?.[defaultLocale]?.title || problem.slug;
+const problemTitle = (p, locale, fallback) => (p ? p.translations?.[locale]?.title || p.translations?.[fallback]?.title || p.slug : '');
+const problemNumber = (p) => (p ? String(p.display_id || (p.leetcode_id != null ? `#${p.leetcode_id}` : '')) : '');
+
+// Re-renders every half second while `active` (a running timer).
+function useNow(active) {
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    if (!active) return undefined;
+    setNow(Date.now());
+    const id = window.setInterval(() => setNow(Date.now()), 500);
+    return () => window.clearInterval(id);
+  }, [active]);
+  return active ? now : Date.now();
 }
+
+// Sticky parts sit under the app's sticky header, whose height changes with the width: keep
+// --sr-header (and --sr-topbar, the room's own bar) on the section in step with them.
+function useStickyOffsets(sectionRef, topbarRef) {
+  useEffect(() => {
+    const section = sectionRef.current;
+    if (!section || typeof ResizeObserver === 'undefined') return undefined;
+    const header = document.querySelector('.app-header');
+    const measure = () => {
+      const h = header && getComputedStyle(header).position === 'sticky' ? header.getBoundingClientRect().height : 0;
+      section.style.setProperty('--sr-header', `${Math.round(h)}px`);
+      if (topbarRef?.current) section.style.setProperty('--sr-topbar', `${Math.round(topbarRef.current.getBoundingClientRect().height)}px`);
+    };
+    measure();
+    const ro = new ResizeObserver(measure);
+    if (header) ro.observe(header);
+    if (topbarRef?.current) ro.observe(topbarRef.current);
+    return () => ro.disconnect();
+  }, [sectionRef, topbarRef]);
+}
+
+function useCopied() {
+  const [copied, setCopied] = useState('');
+  const copy = async (key, text) => {
+    try {
+      await navigator.clipboard.writeText(text);
+      setCopied(key);
+      window.setTimeout(() => setCopied((c) => (c === key ? '' : c)), 1600);
+    } catch {
+      // Clipboard blocked: nothing to show
+    }
+  };
+  return [copied, copy];
+}
+
+function DifficultyTag({ level, label }) {
+  if (!level) return null;
+  return <span className={`sr-diff sr-diff--${String(level).toLowerCase()}`}>{label || level}</span>;
+}
+
+// --- Exercise pickers ------------------------------------------------------------------------
+
+function ProblemPicker({ problems, value, onChange, locale, defaultLocale, topicOf, t, autoFocus = false }) {
+  const [query, setQuery] = useState('');
+  const [level, setLevel] = useState('');
+  const LIMIT = 60;
+  const matches = useMemo(() => {
+    const q = query.trim().toLowerCase();
+    return problems.filter((p) => (!level || p.difficulty === level) && (!q || [
+      problemTitle(p, locale, defaultLocale), p.slug, problemNumber(p), String(p.leetcode_id ?? ''),
+    ].some((s) => String(s).toLowerCase().includes(q))));
+  }, [problems, query, level, locale, defaultLocale]);
+  const selected = problems.find((p) => p.slug === value) || null;
+  const pickRandom = () => {
+    const pool = matches.length ? matches : problems;
+    if (pool.length) onChange(pool[Math.floor(Math.random() * pool.length)].slug);
+  };
+
+  return (
+    <div className="sr-picker">
+      <div className="sr-picker-bar">
+        <label className="sr-search">
+          <Search size={14} aria-hidden="true" />
+          <input
+            type="search"
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+            placeholder={`Search ${problems.length} problems by title or number`}
+            aria-label="Search problems"
+            autoFocus={autoFocus}
+          />
+        </label>
+        <div className="sr-chips" role="group" aria-label="Difficulty">
+          {['', ...DIFFICULTIES].map((d) => (
+            <button key={d || 'all'} type="button" className={level === d ? 'is-on' : ''} aria-pressed={level === d} onClick={() => setLevel(d)}>
+              {d ? (t.sheets?.[d.toLowerCase()] || d) : 'All'}
+            </button>
+          ))}
+        </div>
+        <button type="button" className="sr-ghost-btn" onClick={pickRandom} title="Pick a random problem from these results">
+          <Shuffle size={14} aria-hidden="true" /> {t.studio?.rooms?.random || 'Random'}
+        </button>
+      </div>
+      <ul className="sr-picker-list" role="listbox" aria-label="Problems">
+        <li>
+          <button type="button" role="option" aria-selected={!value} className={!value ? 'is-on' : ''} onClick={() => onChange('')}>
+            <span className="sr-picker-title sr-muted">{t.studio?.rooms?.noProblemAttached || 'No problem (open session)'}</span>
+          </button>
+        </li>
+        {matches.slice(0, LIMIT).map((p) => (
+          <li key={p.slug}>
+            <button type="button" role="option" aria-selected={value === p.slug} className={value === p.slug ? 'is-on' : ''} onClick={() => onChange(p.slug)}>
+              <span className="sr-picker-num">{problemNumber(p)}</span>
+              <span className="sr-picker-title">{problemTitle(p, locale, defaultLocale)}</span>
+              <span className="sr-picker-topic">{topicOf(p.category_id)}</span>
+              <DifficultyTag level={p.difficulty} label={t.sheets?.[p.difficulty?.toLowerCase()]} />
+              {value === p.slug && <Check size={14} aria-hidden="true" className="sr-picker-check" />}
+            </button>
+          </li>
+        ))}
+        {!matches.length && <li className="sr-picker-empty">No problems match “{query}”.</li>}
+        {matches.length > LIMIT && <li className="sr-picker-empty">{matches.length - LIMIT} more: refine the search.</li>}
+      </ul>
+      {selected && (
+        <p className="sr-picker-selected">
+          Selected: <b>{problemNumber(selected)} {problemTitle(selected, locale, defaultLocale)}</b> · {topicOf(selected.category_id)}
+        </p>
+      )}
+    </div>
+  );
+}
+
+function PromptPicker({ mode, value, onChange }) {
+  const prompts = ROOM_PROMPTS[mode] || [];
+  const isCustom = value && !prompts.some((p) => p.title === value);
+  return (
+    <div className="sr-prompts">
+      <div className="sr-prompt-grid" role="radiogroup" aria-label="Prompt">
+        {prompts.map((p) => (
+          <button key={p.id} type="button" role="radio" aria-checked={value === p.title} className={`sr-prompt ${value === p.title ? 'is-on' : ''}`} onClick={() => onChange(p.title)}>
+            <strong>{p.title}</strong>
+            <small>{p.tag}</small>
+          </button>
+        ))}
+      </div>
+      <label className="sr-field">
+        <span>Or your own prompt</span>
+        <input type="text" value={isCustom ? value : ''} maxLength={120} placeholder="e.g. Design a ride-sharing dispatch service" onChange={(e) => onChange(e.target.value)} />
+      </label>
+    </div>
+  );
+}
+
+function RoleSwitch({ value, onChange, t, compact = false }) {
+  return (
+    <div className={`sr-seg ${compact ? 'is-compact' : ''}`} role="radiogroup" aria-label={t.studio?.rooms?.role || 'Role'}>
+      {ROOM_ROLES.map((r) => (
+        <button key={r.id} type="button" role="radio" aria-checked={value === r.id} className={value === r.id ? 'is-on' : ''} onClick={() => onChange(r.id)}>
+          {t.studio?.rooms?.roles?.[r.id] || r.label}
+        </button>
+      ))}
+    </div>
+  );
+}
+
+// --- The component -----------------------------------------------------------------------------
 
 export function StudyRooms({
   title,
@@ -106,1253 +262,671 @@ export function StudyRooms({
   children,
 }) {
   const t = getMessages(locale);
+  const R = t.studio?.rooms || {};
   const validActiveRoom = isValidRoomId(activeRoomId) ? activeRoomId.trim() : '';
-
-  const getTopicLabel = (categoryId) => {
+  const topicOf = (categoryId) => {
     const cat = categories.find((c) => c.id === categoryId);
-    if (!cat) return '';
-    return cat.labels?.[locale] || cat.labels?.[defaultLocale] || cat.id;
+    return cat ? cat.labels?.[locale] || cat.labels?.[defaultLocale] || cat.id : '';
   };
+  const titleOf = (p) => problemTitle(p, locale, defaultLocale);
+  const notesFor = (mode, prob, promptTitle) => buildRoomNotesTemplate(mode, {
+    problem: prob, problemTitle: titleOf(prob), promptTitle, topicLabel: prob ? topicOf(prob.category_id) : '',
+  });
 
   const [profile, setProfile] = useState(readRoomProfile);
   const [savedRooms, setSavedRooms] = useState(readSavedRooms);
+  const [copied, copy] = useCopied();
+  const updateProfile = (patch) => setProfile((prev) => {
+    const next = { ...prev, ...patch };
+    writeRoomProfile(next);
+    return next;
+  });
 
-  const [setupMode, setSetupMode] = useState(() => (
-    ROOM_FORMATS.some((f) => f.id === activeMode) ? activeMode : 'dsa'
-  ));
-  const [selectedSlug, setSelectedSlug] = useState(sharedProblem || '');
-  const [selectedPrompt, setSelectedPrompt] = useState('');
+  // A new or different room starts at the top of the page.
+  useEffect(() => { window.scrollTo(0, 0); }, [validActiveRoom]);
+
+  const shareUrl = (roomId, mode, problem) => buildRoomShareUrl(window.location.origin, { roomId, mode, problem });
+  const openRoom = (roomId, mode, problem) => {
+    const params = new URLSearchParams({ room: roomId });
+    if (mode) params.set('mode', mode);
+    if (problem) params.set('problem', problem);
+    onNavigate?.(`/rooms?${params}`);
+  };
+
+  if (validActiveRoom) {
+    return (
+      <ActiveRoom
+        key={`${validActiveRoom}:${activeMode}:${sharedProblem}`}
+        roomId={validActiveRoom}
+        {...{ activeMode, sharedProblem, problems, languages, locale, defaultLocale, t, R, profile, updateProfile, topicOf, titleOf, notesFor, copied, copy, shareUrl, onNavigate, onOpenProblem, onOpenViewer, setSavedRooms }}
+      />
+    );
+  }
+  return (
+    <Lobby
+      {...{ title, problems, locale, defaultLocale, t, R, profile, updateProfile, topicOf, titleOf, notesFor, savedRooms, setSavedRooms, copied, copy, shareUrl, openRoom, sharedProblem, activeMode, children }}
+    />
+  );
+}
+
+// --- Lobby -------------------------------------------------------------------------------------
+
+function Lobby({ title, problems, locale, defaultLocale, t, R, profile, updateProfile, topicOf, titleOf, notesFor, savedRooms, setSavedRooms, copied, copy, shareUrl, openRoom, sharedProblem, activeMode, children }) {
+  const [mode, setMode] = useState(() => (ROOM_FORMATS.some((f) => f.id === activeMode) ? activeMode : 'dsa'));
+  const [slug, setSlug] = useState(sharedProblem || '');
+  const [prompt, setPrompt] = useState(() => defaultPromptTitle(mode));
   const [invite, setInvite] = useState('');
   const [error, setError] = useState('');
-  const [copiedId, setCopiedId] = useState('');
+  useEffect(() => { if (sharedProblem) { setSlug(sharedProblem); setMode('dsa'); } }, [sharedProblem]);
 
-  const [roomState, setRoomState] = useState(() => (
-    validActiveRoom
-      ? readRoomState(validActiveRoom, activeMode || 'dsa', { problemSlug: sharedProblem })
-      : createDefaultRoomState('dsa')
-  ));
-  const [editingNotes, setEditingNotes] = useState(false);
-  const [revealedHints, setRevealedHints] = useState({ pattern: false, complexity: false, impl: false });
-  const [conductorTab, setConductorTab] = useState('session'); // 'session' | 'rubric'
-  const [padExpanded, setPadExpanded] = useState(false);
-  const [swapOpen, setSwapOpen] = useState(false);
-  const padTextareaRef = useRef(null);
-  const [swapQuery, setSwapQuery] = useState('');
-  const [copiedInvite, setCopiedInvite] = useState(false);
-  const [copiedDebrief, setCopiedDebrief] = useState(false);
-  const [peers, setPeers] = useState({});
+  const chooseMode = (id) => {
+    setMode(id);
+    if (id !== 'dsa' && !(ROOM_PROMPTS[id] || []).some((p) => p.title === prompt)) setPrompt(defaultPromptTitle(id));
+  };
 
-  const tabIdRef = useRef(`tab-${Math.random().toString(36).slice(2, 9)}`);
-  const channelRef = useRef(null);
-
-  useEffect(() => {
-    if (sharedProblem) setSelectedSlug(sharedProblem);
-  }, [sharedProblem]);
-
-  useEffect(() => {
-    if (!validActiveRoom) return;
-    const requestedMode = ROOM_FORMATS.some((f) => f.id === activeMode)
-      ? activeMode
-      : (sharedProblem ? 'dsa' : '');
-    const loaded = readRoomState(validActiveRoom, requestedMode || 'dsa', {
-      problemSlug: sharedProblem || '',
-    });
-
-    // Honor explicit URL mode/problem overrides over stale localStorage
-    if (requestedMode && loaded.mode !== requestedMode) {
-      const nextFmt = getRoomFormat(requestedMode);
-      loaded.mode = nextFmt.id;
-      loaded.checklist = nextFmt.stages.map(() => false);
-      loaded.timerDurationSec = nextFmt.minutes * 60;
-      loaded.timerRemainingSec = nextFmt.minutes * 60;
-      loaded.timerRunning = false;
-    }
-    if (sharedProblem && loaded.problemSlug !== sharedProblem) {
-      loaded.problemSlug = sharedProblem;
-    }
-
-    const prob = problems.find((p) => p.slug === loaded.problemSlug) || null;
-    const probTitle = prob ? getProblemTitle(prob, locale, defaultLocale) : '';
-    const topicLabel = prob ? getTopicLabel(prob.category_id) : '';
-    if (prob && !loaded.promptTitle) {
-      loaded.promptTitle = probTitle;
-    }
-
-    // Automatically replace legacy rubbish boilerplate or unmodified defaults with clean problem/prompt outline
-    if (isLegacyOrDefaultNotes(loaded.notes)) {
-      loaded.notes = buildRoomNotesTemplate(loaded.mode, {
-        problem: prob,
-        problemTitle: probTitle,
-        promptTitle: loaded.promptTitle,
-        topicLabel,
-      });
-    }
-
-    setRevealedHints({ pattern: false, complexity: false, impl: false });
-    setRoomState(loaded);
-    writeRoomState(validActiveRoom, loaded);
-
-    const label = probTitle || loaded.promptTitle || getRoomFormat(loaded.mode).label;
-
-    setSavedRooms(upsertSavedRoom({
-      roomId: validActiveRoom,
-      mode: loaded.mode,
-      title: label,
-      problemSlug: loaded.problemSlug,
-    }));
-  }, [validActiveRoom, activeMode, sharedProblem]);
-
-  useEffect(() => {
-    if (!validActiveRoom || typeof window === 'undefined' || typeof BroadcastChannel === 'undefined') {
-      return undefined;
-    }
-    const channel = new BroadcastChannel(`codegrill-room:${validActiveRoom}`);
-    channelRef.current = channel;
-    const myId = tabIdRef.current;
-
-    const announce = (kind = 'hello') => {
-      try {
-        channel.postMessage({
-          type: kind,
-          tabId: myId,
-          name: profile.name || 'You',
-          role: profile.role,
-          ts: Date.now(),
-        });
-      } catch {
-        // Ignore closed channel
-      }
-    };
-
-    channel.onmessage = (event) => {
-      const msg = event.data;
-      if (!msg || msg.tabId === myId) return;
-      if (msg.type === 'hello' || msg.type === 'heartbeat') {
-        setPeers((prev) => ({
-          ...prev,
-          [msg.tabId]: { name: msg.name || 'Partner', role: msg.role || 'peer', ts: Date.now() },
-        }));
-        if (msg.type === 'hello') announce('heartbeat');
-      } else if (msg.type === 'bye') {
-        setPeers((prev) => {
-          const next = { ...prev };
-          delete next[msg.tabId];
-          return next;
-        });
-      } else if (msg.type === 'state' && msg.state) {
-        setRoomState(msg.state);
-        writeRoomState(validActiveRoom, msg.state);
-      }
-    };
-
-    announce('hello');
-    const beat = window.setInterval(() => {
-      announce('heartbeat');
-      setPeers((prev) => {
-        const cutoff = Date.now() - 12000;
-        const next = {};
-        for (const [k, v] of Object.entries(prev)) {
-          if (v.ts >= cutoff) next[k] = v;
-        }
-        return next;
-      });
-    }, 4500);
-
-    return () => {
-      announce('bye');
-      window.clearInterval(beat);
-      channel.close();
-      channelRef.current = null;
-      setPeers({});
-    };
-  }, [validActiveRoom, profile.name, profile.role]);
-
-  useEffect(() => {
-    if (!validActiveRoom || !roomState.timerRunning) return undefined;
-    const timer = window.setInterval(() => {
-      setRoomState((prev) => {
-        if (!prev.timerRunning) return prev;
-        const nextSec = Math.max(0, prev.timerRemainingSec - 1);
-        const next = {
-          ...prev,
-          timerRemainingSec: nextSec,
-          timerRunning: nextSec > 0,
-          timerUpdatedAt: Date.now(),
-        };
-        writeRoomState(validActiveRoom, next);
-        return next;
-      });
-    }, 1000);
-    return () => window.clearInterval(timer);
-  }, [validActiveRoom, roomState.timerRunning]);
-
-  function updateRoomState(updater) {
-    setRoomState((prev) => {
-      const next = typeof updater === 'function' ? updater(prev) : { ...prev, ...updater };
-      if (validActiveRoom) {
-        writeRoomState(validActiveRoom, next);
-        try {
-          channelRef.current?.postMessage({
-            type: 'state',
-            tabId: tabIdRef.current,
-            state: next,
-          });
-        } catch {
-          // Ignore channel post errors
-        }
-      }
-      return next;
-    });
-  }
-
-  function updateProfile(patch) {
-    setProfile((prev) => {
-      const next = { ...prev, ...patch };
-      writeRoomProfile(next);
-      return next;
-    });
-  }
-
-  function launchNewRoom(openExternalOnly = false) {
+  function create(inColabs = false) {
     const id = newRoomId();
-    const fmt = getRoomFormat(setupMode);
-    const chosenProblem = setupMode === 'dsa' ? problems.find((p) => p.slug === selectedSlug) : null;
-    const promptTitle = setupMode === 'dsa'
-      ? (chosenProblem ? getProblemTitle(chosenProblem, locale, defaultLocale) : '')
-      : (selectedPrompt.trim() || ROOM_PROMPTS[setupMode]?.[0]?.title || fmt.label);
-
-    const initial = createDefaultRoomState(fmt.id, {
-      problem: chosenProblem,
-      problemSlug: chosenProblem?.slug || '',
-      problemTitle: chosenProblem ? getProblemTitle(chosenProblem, locale, defaultLocale) : '',
-      promptTitle,
-      topicLabel: chosenProblem ? getTopicLabel(chosenProblem.category_id) : '',
-    });
+    const fmt = getRoomFormat(mode);
+    const prob = fmt.id === 'dsa' ? problems.find((p) => p.slug === slug) || null : null;
+    const promptTitle = fmt.id === 'dsa' ? titleOf(prob) : (prompt.trim() || defaultPromptTitle(fmt.id));
+    const initial = { ...createDefaultRoomState(fmt.id, { problem: prob, problemTitle: titleOf(prob), promptTitle, topicLabel: prob ? topicOf(prob.category_id) : '' }) };
+    initial.notes = notesFor(fmt.id, prob, promptTitle);
     writeRoomState(id, initial);
-    setSavedRooms(upsertSavedRoom({
-      roomId: id,
-      mode: fmt.id,
-      title: promptTitle || fmt.label,
-      problemSlug: chosenProblem?.slug || '',
-    }));
-
-    if (openExternalOnly && directory) {
-      const extUrl = roomEditor(id, directory, { question: chosenProblem?.slug });
-      if (extUrl) window.open(extUrl.href, '_blank', 'noopener,noreferrer');
-      return;
+    setSavedRooms(upsertSavedRoom({ roomId: id, mode: fmt.id, title: promptTitle || fmt.label, problemSlug: prob?.slug || '' }));
+    if (inColabs && directory) {
+      const url = roomEditor(id, directory, { question: prob?.slug });
+      if (url) window.open(url.href, '_blank', 'noopener,noreferrer');
     }
-
-    const params = new URLSearchParams({ room: id, mode: fmt.id });
-    if (chosenProblem?.slug) params.set('problem', chosenProblem.slug);
-    onNavigate?.(`/rooms?${params.toString()}`);
+    openRoom(id, fmt.id, prob?.slug);
   }
 
-  function handleJoin(event) {
-    event?.preventDefault();
+  function join(e) {
+    e.preventDefault();
     const parsed = parseRoomInput(invite, directory);
-    if (!parsed) {
-      setError(t.rooms.invalidInvite);
-      return;
-    }
+    if (!parsed) { setError(t.rooms.invalidInvite); return; }
     setError('');
-    const params = new URLSearchParams({ room: parsed.roomId });
-    if (parsed.mode) params.set('mode', parsed.mode);
-    if (parsed.problem) params.set('problem', parsed.problem);
     setInvite('');
-    onNavigate?.(`/rooms?${params.toString()}`);
+    openRoom(parsed.roomId, parsed.mode, parsed.problem);
   }
 
-  function pickRandomProblem() {
-    if (!problems.length) return;
-    const random = problems[Math.floor(Math.random() * problems.length)];
-    if (random) setSelectedSlug(random.slug);
-  }
+  const remove = (item) => {
+    if (!window.confirm(`Remove “${item.title || item.roomId}”? Its notes, timer and scorecard are deleted from this browser.`)) return;
+    setSavedRooms(removeSavedRoom(item.roomId));
+  };
 
-  async function copyRoomLink(roomId, mode, problemSlug) {
-    const url = buildRoomShareUrl(window.location.origin, { roomId, mode, problem: problemSlug });
-    try {
-      await navigator.clipboard.writeText(url);
-      if (roomId === validActiveRoom) {
-        setCopiedInvite(true);
-        setTimeout(() => setCopiedInvite(false), 1800);
-      } else {
-        setCopiedId(roomId);
-        setTimeout(() => setCopiedId(''), 1800);
-      }
-    } catch {
-      // Ignore clipboard failures
-    }
-  }
+  const selectedFmt = getRoomFormat(mode);
+  const sectionRef = useRef(null);
+  useStickyOffsets(sectionRef, null);
+  return (
+    <section ref={sectionRef} className="page-section sr sr-lobby">
+      <header className="sr-lobby-head">
+        <div>
+          <h1 lang={locale}>{title}<span className="sr-dot">.</span></h1>
+          <p>
+            Run a timed mock interview: pick a format and an exercise, keep notes, tick off the stages and score it.
+            Rooms are saved in this browser.{directory ? ' Open one in Utkristi Colabs to code and talk together live.' : ''}
+          </p>
+        </div>
+      </header>
 
-  const problemOptions = useMemo(() => ([
-    { value: '', label: t.studio.rooms.noProblemAttached },
-    ...problems.slice(0, 177).map((p) => ({
-      value: p.slug,
-      label: `${p.leetcode_id}. ${getProblemTitle(p, locale, defaultLocale)}`,
-      badge: t.sheets[p.difficulty?.toLowerCase()] || p.difficulty,
-    })),
-  ]), [problems, locale, defaultLocale, t]);
+      <div className="sr-lobby-grid">
+        <div className="sr-card sr-new">
+          <div className="sr-card-head">
+            <h2>{t.rooms.startTitle}</h2>
+            <span className="sr-muted">{selectedFmt.minutes} min · {selectedFmt.stages.length} stages</span>
+          </div>
 
-  const activeFormat = getRoomFormat(roomState.mode);
-  const activeProblem = useMemo(
-    () => problems.find((p) => p.slug === roomState.problemSlug) || null,
-    [problems, roomState.problemSlug],
+          <fieldset className="sr-step">
+            <legend>Format</legend>
+            <div className="sr-formats" role="radiogroup" aria-label="Format">
+              {ROOM_FORMATS.map((f) => {
+                const Icon = FORMAT_ICONS[f.id] || Code2;
+                return (
+                  <button key={f.id} type="button" role="radio" aria-checked={mode === f.id} className={`sr-format ${mode === f.id ? 'is-on' : ''}`} onClick={() => chooseMode(f.id)}>
+                    <span className="sr-format-top"><Icon size={16} aria-hidden="true" /><strong>{R.formats?.[f.id] || f.label}</strong><em>{f.minutes}m</em></span>
+                    <small>{f.description}</small>
+                  </button>
+                );
+              })}
+            </div>
+          </fieldset>
+
+          <fieldset className="sr-step">
+            <legend>{mode === 'dsa' ? 'Problem' : 'Prompt'}</legend>
+            {children && mode === 'dsa' && <div className="sr-shared">{children}</div>}
+            {mode === 'dsa'
+              ? <ProblemPicker {...{ problems, value: slug, onChange: setSlug, locale, defaultLocale, topicOf, t }} />
+              : <PromptPicker mode={mode} value={prompt} onChange={setPrompt} />}
+          </fieldset>
+
+          <fieldset className="sr-step">
+            <legend>You</legend>
+            <div className="sr-you">
+              <label className="sr-field">
+                <span>{R.displayName || 'Display name'}</span>
+                <input type="text" value={profile.name} maxLength={32} placeholder="e.g. Alex" onChange={(e) => updateProfile({ name: e.target.value })} />
+              </label>
+              <div className="sr-field">
+                <span>{R.role || 'Role'}</span>
+                <RoleSwitch value={profile.role} onChange={(role) => updateProfile({ role })} t={t} />
+              </div>
+            </div>
+          </fieldset>
+
+          <div className="sr-actions">
+            <Button variant="solid" onClick={() => create(false)}><Plus size={15} aria-hidden="true" /> {t.rooms.createRoom}</Button>
+            {directory && (
+              <Button variant="outlined" onClick={() => create(true)} title="Creates the room here and opens it in Utkristi Colabs with the problem imported">
+                Create and open in Colabs <ArrowUpRight size={15} aria-hidden="true" />
+              </Button>
+            )}
+          </div>
+        </div>
+
+        <div className="sr-side-col">
+          <form className="sr-card sr-join" onSubmit={join}>
+            <h2>{t.rooms.joinTitle}</h2>
+            <p className="sr-muted">{t.rooms.joinDesc}</p>
+            <div className="sr-join-row">
+              <input
+                type="text"
+                value={invite}
+                required
+                placeholder={t.rooms.placeholder}
+                aria-label={t.rooms.placeholder}
+                autoCapitalize="none"
+                spellCheck={false}
+                aria-invalid={Boolean(error)}
+                aria-describedby={error ? 'sr-join-error' : undefined}
+                onChange={(e) => { setInvite(e.target.value); setError(''); }}
+              />
+              <Button variant="solid" type="submit">{t.rooms.joinBtn}</Button>
+            </div>
+            {error && <p id="sr-join-error" className="sr-error" role="alert">{error}</p>}
+          </form>
+
+          <div className="sr-card sr-recent">
+            <div className="sr-card-head">
+              <h2>{R.recentSessions || 'Your rooms'}</h2>
+              {savedRooms.length > 0 && <span className="sr-count">{savedRooms.length}</span>}
+            </div>
+            {savedRooms.length === 0 ? (
+              <div className="sr-empty">
+                <Mascot mood="idle" size={72} label={R.recentSessions || 'Your rooms'} />
+                <p>{R.recentEmpty || 'Rooms you create or join appear here.'}</p>
+              </div>
+            ) : (
+              <ul className="sr-room-list">
+                {savedRooms.map((item) => {
+                  const fmt = getRoomFormat(item.mode);
+                  const st = readRoomState(item.roomId, item.mode);
+                  const done = st.checklist.filter(Boolean).length;
+                  const colabs = directory ? roomEditor(item.roomId, directory, { question: item.problemSlug }) : null;
+                  return (
+                    <li key={item.roomId}>
+                      <button type="button" className="sr-room-open" onClick={() => openRoom(item.roomId, item.mode, item.problemSlug)}>
+                        <span className={`sr-badge sr-badge--${fmt.id}`}>{fmt.short}</span>
+                        <span className="sr-room-copy">
+                          <strong>{item.title || fmt.label}</strong>
+                          <small>#{item.roomId} · {formatRelativeTime(st.updatedAt || item.updatedAt)} · {done}/{fmt.stages.length} stages{st.timerRunning ? ' · timer running' : ''}</small>
+                        </span>
+                        <span className="sr-room-bar" aria-hidden="true"><span style={{ width: `${Math.round((done / Math.max(1, fmt.stages.length)) * 100)}%` }} /></span>
+                      </button>
+                      <span className="sr-room-actions">
+                        <button type="button" className="sr-icon" aria-label="Copy room link" title="Copy room link" onClick={() => copy(item.roomId, shareUrl(item.roomId, item.mode, item.problemSlug))}>
+                          {copied === item.roomId ? <Check size={14} aria-hidden="true" /> : <Copy size={14} aria-hidden="true" />}
+                        </button>
+                        {colabs && (
+                          <a className="sr-icon" href={colabs.href} target="_blank" rel="noopener noreferrer" aria-label="Open in Colabs" title="Open in Colabs">
+                            <ArrowUpRight size={14} aria-hidden="true" />
+                          </a>
+                        )}
+                        <button type="button" className="sr-icon sr-icon--danger" aria-label="Remove room" title="Remove room" onClick={() => remove(item)}>
+                          <Trash2 size={14} aria-hidden="true" />
+                        </button>
+                      </span>
+                    </li>
+                  );
+                })}
+              </ul>
+            )}
+          </div>
+        </div>
+      </div>
+    </section>
   );
-  const activeExerciseTitle = activeProblem
-    ? getProblemTitle(activeProblem, locale, defaultLocale)
-    : roomState.promptTitle || activeFormat.label;
+}
 
-  const participantList = useMemo(() => {
-    const selfLabel = `${profile.name || 'You'} (${profile.role})`;
-    const remoteLabels = Object.values(peers).map((p) => `${p.name} (${p.role})`);
-    return [selfLabel, ...remoteLabels];
-  }, [profile.name, profile.role, peers]);
+// --- Active room -------------------------------------------------------------------------------
 
-  const ratedValues = RUBRIC_DIMENSIONS.map((d) => Number(roomState.scores?.[d.id]) || 0).filter((v) => v > 0);
-  const avgScore = ratedValues.length
-    ? (ratedValues.reduce((a, b) => a + b, 0) / ratedValues.length).toFixed(1)
-    : null;
-  const hireSignal = !avgScore
-    ? 'Rate criteria to compute signal'
-    : Number(avgScore) >= 3.5
-      ? 'Strong Hire'
-      : Number(avgScore) >= 2.75
-        ? 'Hire'
-        : Number(avgScore) >= 2.0
-          ? 'Lean / Needs Polish'
-          : 'Practice Again';
+function ActiveRoom({ roomId, activeMode, sharedProblem, problems, languages, locale, defaultLocale, t, R, profile, updateProfile, topicOf, titleOf, notesFor, copied, copy, shareUrl, onNavigate, onOpenProblem, onOpenViewer, setSavedRooms }) {
+  const [room, setRoom] = useState(() => loadRoom());
+  const [peers, setPeers] = useState(0); // other tabs of this room in this browser
+  const [notesView, setNotesView] = useState('preview'); // 'write' | 'preview'
+  const [hintStep, setHintStep] = useState(0); // 0 none, 1 pattern, 2 complexity, 3 solutions
+  const [changing, setChanging] = useState(false);
+  const [focus, setFocus] = useState(false);
+  const textareaRef = useRef(null);
+  const channelRef = useRef(null);
+  const sectionRef = useRef(null);
+  const topbarRef = useRef(null);
+  useStickyOffsets(sectionRef, topbarRef);
+  const tabId = useRef(`tab-${Math.random().toString(36).slice(2, 9)}`).current;
+  const now = useNow(room.timerRunning);
+  const left = timerRemaining(room, now);
 
-  const filteredSwapProblems = useMemo(() => {
-    const q = swapQuery.trim().toLowerCase();
-    if (!q) return problems.slice(0, 12);
-    return problems
-      .filter((p) => {
-        const name = getProblemTitle(p, locale, defaultLocale).toLowerCase();
-        return name.includes(q) || String(p.leetcode_id).toLowerCase().includes(q) || p.slug.includes(q);
-      })
-      .slice(0, 12);
-  }, [problems, swapQuery, locale, defaultLocale]);
+  // The room as saved, with what the link asks for (format, problem) applied.
+  function loadRoom() {
+    const wantMode = ROOM_FORMATS.some((f) => f.id === activeMode) ? activeMode : (sharedProblem ? 'dsa' : '');
+    let st = readRoomState(roomId, wantMode || 'dsa', { problemSlug: sharedProblem });
+    if (wantMode && st.mode !== wantMode) st = switchFormat(st, wantMode);
+    if (sharedProblem && st.problemSlug !== sharedProblem) {
+      const prob = problems.find((p) => p.slug === sharedProblem);
+      if (prob) st = withProblem(st, prob);
+    }
+    const prob = problems.find((p) => p.slug === st.problemSlug) || null;
+    if (prob && !st.promptTitle) st = { ...st, promptTitle: titleOf(prob) };
+    if (isLegacyOrDefaultNotes(st.notes)) st = { ...st, notes: notesFor(st.mode, prob, st.promptTitle) };
+    return settleTimer(st);
+  }
+
+  function switchFormat(prev, modeId) {
+    const fmt = getRoomFormat(modeId);
+    const keepNotes = !isLegacyOrDefaultNotes(prev.notes);
+    const slug = fmt.id === 'dsa' ? prev.problemSlug : '';
+    const prob = slug ? problems.find((p) => p.slug === slug) || null : null;
+    const promptTitle = fmt.id === 'dsa' ? titleOf(prob) : defaultPromptTitle(fmt.id);
+    return resetTimer({
+      ...prev, mode: fmt.id, problemSlug: slug, promptTitle,
+      notes: keepNotes ? prev.notes : notesFor(fmt.id, prob, promptTitle),
+      checklist: fmt.stages.map(() => false),
+    }, fmt.minutes * 60);
+  }
+  function withProblem(prev, prob) {
+    const promptTitle = titleOf(prob);
+    return { ...prev, mode: 'dsa', problemSlug: prob.slug, promptTitle, notes: isLegacyOrDefaultNotes(prev.notes) ? notesFor('dsa', prob, promptTitle) : prev.notes };
+  }
+  function withPrompt(prev, promptTitle) {
+    return { ...prev, problemSlug: '', promptTitle, notes: isLegacyOrDefaultNotes(prev.notes) ? notesFor(prev.mode, null, promptTitle) : prev.notes };
+  }
+
+  // Save, and tell this room's other tabs.
+  function update(updater) {
+    setRoom((prev) => {
+      const next = typeof updater === 'function' ? updater(prev) : { ...prev, ...updater };
+      writeRoomState(roomId, next);
+      try { channelRef.current?.postMessage({ type: 'state', tabId, state: next }); } catch { /* channel closed */ }
+      return next;
+    });
+  }
+
+  const fmt = getRoomFormat(room.mode);
+  const problem = useMemo(() => problems.find((p) => p.slug === room.problemSlug) || null, [problems, room.problemSlug]);
+  const exerciseTitle = problem ? titleOf(problem) : room.promptTitle || fmt.label;
+  const isCandidate = profile.role === 'candidate';
+
+  // Saved on load and when the exercise changes, so the lobby lists it.
+  useEffect(() => {
+    writeRoomState(roomId, room);
+    setSavedRooms(upsertSavedRoom({ roomId, mode: room.mode, title: exerciseTitle, problemSlug: room.problemSlug }));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [roomId, room.mode, room.problemSlug, room.promptTitle]);
+
+  // Other tabs of this room in this browser: same state, and a count.
+  useEffect(() => {
+    if (typeof BroadcastChannel === 'undefined') return undefined;
+    const channel = new BroadcastChannel(`codegrill-room:${roomId}`);
+    channelRef.current = channel;
+    const seen = new Map();
+    const say = (type) => { try { channel.postMessage({ type, tabId, ts: Date.now() }); } catch { /* closed */ } };
+    const count = () => { const cutoff = Date.now() - 12000; for (const [k, v] of seen) if (v < cutoff) seen.delete(k); setPeers(seen.size); };
+    channel.onmessage = ({ data: msg }) => {
+      if (!msg || msg.tabId === tabId) return;
+      if (msg.type === 'hello' || msg.type === 'beat') { seen.set(msg.tabId, Date.now()); count(); if (msg.type === 'hello') say('beat'); }
+      else if (msg.type === 'bye') { seen.delete(msg.tabId); count(); }
+      else if (msg.type === 'state' && msg.state) { setRoom(msg.state); }
+    };
+    say('hello');
+    const beat = window.setInterval(() => { say('beat'); count(); }, 4500);
+    return () => { say('bye'); window.clearInterval(beat); channel.close(); channelRef.current = null; };
+  }, [roomId, tabId]);
+
+  // The timer stops by itself at zero.
+  useEffect(() => {
+    if (room.timerRunning && left === 0) update((prev) => settleTimer(prev));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [room.timerRunning, left]);
+
+  const toggleTimer = () => update((prev) => (prev.timerRunning ? pauseTimer(prev) : startTimer(prev)));
+  const done = room.checklist.filter(Boolean).length;
+  const stagePct = Math.round((done / Math.max(1, fmt.stages.length)) * 100);
+  const timePct = Math.round((left / Math.max(1, room.timerDurationSec)) * 100);
+  const timeState = left === 0 ? 'is-over' : left <= 300 ? 'is-low' : '';
+  const colabs = directory ? roomEditor(roomId, directory, { question: room.problemSlug }) : null;
+
+  const rated = RUBRIC_DIMENSIONS.map((d) => Number(room.scores?.[d.id]) || 0).filter(Boolean);
+  const avg = rated.length ? (rated.reduce((a, b) => a + b, 0) / rated.length).toFixed(1) : null;
+  const signal = !avg ? 'Rate each area to see a signal' : avg >= 3.5 ? 'Strong hire' : avg >= 2.75 ? 'Hire' : avg >= 2 ? 'Lean: needs polish' : 'Practice again';
+
+  async function debrief(download) {
+    const md = buildRoomDebriefMarkdown({
+      roomId, mode: room.mode, exerciseTitle, role: profile.role,
+      participants: [profile.name || 'You'],
+      elapsedMin: Math.max(0, Math.round((room.timerDurationSec - left) / 60)),
+      checklist: room.checklist, scores: room.scores, notes: room.notes,
+    });
+    if (!download) { copy('debrief', md); return; }
+    const url = URL.createObjectURL(new Blob([md], { type: 'text/markdown;charset=utf-8' }));
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `codegrill-room-${roomId}-debrief.md`;
+    a.click();
+    URL.revokeObjectURL(url);
+  }
 
   function insertSnippet(before, placeholder = '', after = '') {
-    const el = padTextareaRef.current;
-    const text = roomState.notes || '';
+    const el = textareaRef.current;
+    const text = room.notes || '';
     const start = el ? el.selectionStart : text.length;
     const end = el ? el.selectionEnd : text.length;
-    const selected = text.slice(start, end) || placeholder;
-    const needsLeadingNewline = start > 0 && text[start - 1] !== '\n';
-    const prefix = needsLeadingNewline ? `\n\n${before}` : before;
-    const nextNotes = `${text.slice(0, start)}${prefix}${selected}${after}${text.slice(end)}`;
-    updateRoomState({ notes: nextNotes });
-
-    const selStart = start + prefix.length;
-    const selEnd = selStart + selected.length;
+    const picked = text.slice(start, end) || placeholder;
+    const prefix = start > 0 && text[start - 1] !== '\n' ? `\n\n${before}` : before;
+    update({ notes: `${text.slice(0, start)}${prefix}${picked}${after}${text.slice(end)}` });
     window.setTimeout(() => {
-      if (!padTextareaRef.current) return;
-      padTextareaRef.current.focus();
-      padTextareaRef.current.setSelectionRange(selStart, selEnd);
+      if (!textareaRef.current) return;
+      textareaRef.current.focus();
+      textareaRef.current.setSelectionRange(start + prefix.length, start + prefix.length + picked.length);
     }, 0);
   }
 
-  async function handleExportDebrief(downloadFile = false) {
-    const elapsedMin = Math.max(0, Math.round((roomState.timerDurationSec - roomState.timerRemainingSec) / 60));
-    const md = buildRoomDebriefMarkdown({
-      roomId: validActiveRoom,
-      mode: roomState.mode,
-      exerciseTitle: activeExerciseTitle,
-      role: profile.role,
-      participants: participantList,
-      elapsedMin,
-      checklist: roomState.checklist,
-      scores: roomState.scores,
-      notes: roomState.notes,
-    });
+  const words = (room.notes || '').trim() ? room.notes.trim().split(/\s+/).length : 0;
 
-    if (downloadFile) {
-      const blob = new Blob([md], { type: 'text/markdown;charset=utf-8' });
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement('a');
-      a.href = url;
-      a.download = `codegrill-room-${validActiveRoom}-debrief.md`;
-      a.click();
-      URL.revokeObjectURL(url);
-      return;
-    }
-
-    try {
-      await navigator.clipboard.writeText(md);
-      setCopiedDebrief(true);
-      setTimeout(() => setCopiedDebrief(false), 1800);
-    } catch {
-      // Ignore clipboard failures
-    }
-  }
-
-  // ==================== ACTIVE ROOM WORKSPACE ====================
-  if (validActiveRoom) {
-    const colabsUrl = directory ? roomEditor(validActiveRoom, directory, { question: roomState.problemSlug }) : null;
-    const completedStages = roomState.checklist.filter(Boolean).length;
-    const stagePct = Math.round((completedStages / Math.max(1, activeFormat.stages.length)) * 100);
-    const timerPct = Math.max(
-      0,
-      Math.min(100, Math.round((roomState.timerRemainingSec / Math.max(1, roomState.timerDurationSec)) * 100)),
-    );
-    const isLowTime = roomState.timerRemainingSec > 0 && roomState.timerRemainingSec <= 300;
-    const lineCount = (roomState.notes || '').split('\n').length;
-    const wordCount = (roomState.notes || '').trim() ? (roomState.notes || '').trim().split(/\s+/).length : 0;
-    const roomMascotMood = completedStages === activeFormat.stages.length && activeFormat.stages.length > 0
-      ? 'happy'
-      : roomState.timerRunning
-        ? 'loading'
-        : 'idle';
-
-    return (
-      <section className="page-section rooms-page room-workspace">
-        <div className="room-studio-hero">
-          <div className="room-studio-row-top">
-            <div className="room-studio-hero-left">
-              <Button variant="quiet" size="sm" className="room-back-btn" onClick={() => onNavigate?.('/rooms')}>
-                <ArrowLeft size={15} aria-hidden="true" /> {t.studio.rooms.lobby}
-              </Button>
-              <div className="room-hero-status-group">
-                <span className="room-id-pill is-dark">
-                  <span className="room-live-dot" aria-hidden="true" />#{validActiveRoom}
-                </span>
-                <span className="room-format-pill is-dark">{t.studio.rooms.formats[activeFormat.id] || activeFormat.label}</span>
-                <span className="room-presence-pill is-dark" title={participantList.join(', ')}>
-                  <Users size={13} aria-hidden="true" /> {participantList.length} {t.studio.rooms.active}
-                </span>
-              </div>
-            </div>
-
-            <div className="room-studio-hero-right">
-              <span className={`room-mini-clock ${isLowTime ? 'is-warning' : ''}`} title="Remaining time">
-                <Clock size={13} aria-hidden="true" /> {formatClock(roomState.timerRemainingSec)}
-              </span>
-
-              <div className="room-hero-cta-group">
-                <Button
-                  variant="outlined"
-                  size="sm"
-                  className="room-hero-outline-btn"
-                  onClick={() => copyRoomLink(validActiveRoom, roomState.mode, roomState.problemSlug)}
-                >
-                  {copiedInvite ? <Check size={14} aria-hidden="true" /> : <Copy size={14} aria-hidden="true" />}
-                  {copiedInvite ? t.studio.rooms.copied : t.studio.rooms.invite}
-                </Button>
-
-                {colabsUrl && (
-                  <Button variant="solid" size="sm" href={colabsUrl.href} target="_blank" rel="noopener noreferrer">
-                    Colabs <ExternalLink size={14} aria-hidden="true" />
-                  </Button>
-                )}
-              </div>
-
-              <button
-                type="button"
-                className="icon-btn room-expand-btn"
-                onClick={() => setPadExpanded((v) => !v)}
-                aria-pressed={padExpanded}
-                aria-label={padExpanded ? 'Show conductor sidebar' : 'Expand scratchpad'}
-                title={padExpanded ? 'Show conductor sidebar' : 'Expand scratchpad'}
-              >
-                {padExpanded ? <Minimize2 size={16} aria-hidden="true" /> : <Maximize2 size={16} aria-hidden="true" />}
-              </button>
-            </div>
+  return (
+    <section ref={sectionRef} className={`page-section sr sr-room ${focus ? 'is-focus' : ''}`}>
+      {/* Top bar: where you are, the clock, and the ways out */}
+      <div ref={topbarRef} className="sr-topbar">
+        <div className="sr-topbar-main">
+          <button type="button" className="sr-back" onClick={() => onNavigate?.('/rooms')}>
+            <ArrowLeft size={15} aria-hidden="true" /> {R.lobby || 'Rooms'}
+          </button>
+          <div className="sr-title-block">
+            <span className="sr-eyebrow">
+              <span className={`sr-badge sr-badge--${fmt.id}`}>{fmt.short}</span>
+              <span>#{roomId}</span>
+              {peers > 0 && <span title="Other tabs of this room in this browser stay in step">· open in {peers + 1} tabs</span>}
+            </span>
+            <h1 className="sr-room-title">
+              {exerciseTitle}
+              {problem && <DifficultyTag level={problem.difficulty} label={t.sheets?.[problem.difficulty?.toLowerCase()]} />}
+            </h1>
           </div>
+        </div>
+        <div className="sr-topbar-tools">
+          <button type="button" className={`sr-clock ${timeState}`} onClick={toggleTimer} aria-label={room.timerRunning ? 'Pause timer' : 'Start timer'} title={room.timerRunning ? 'Pause' : 'Start'}>
+            {room.timerRunning ? <Pause size={14} aria-hidden="true" /> : <Play size={14} aria-hidden="true" />}
+            <span>{formatClock(left)}</span>
+          </button>
+          <button type="button" className="sr-ghost-btn" onClick={() => setChanging((v) => !v)} aria-expanded={changing}>
+            {changing ? <X size={14} aria-hidden="true" /> : <Shuffle size={14} aria-hidden="true" />} {changing ? (R.done || 'Done') : 'Change exercise'}
+          </button>
+          <button
+            type="button"
+            className="sr-ghost-btn"
+            onClick={() => copy('room', shareUrl(roomId, room.mode, room.problemSlug))}
+            title="Opens this room's format and exercise. Notes stay in each person's browser."
+          >
+            {copied === 'room' ? <Check size={14} aria-hidden="true" /> : <Copy size={14} aria-hidden="true" />} {copied === 'room' ? (R.copied || 'Copied') : 'Copy link'}
+          </button>
+          {colabs && (
+            <Button variant="solid" size="sm" href={colabs.href} target="_blank" rel="noopener noreferrer">
+              Open in Colabs <ArrowUpRight size={14} aria-hidden="true" />
+            </Button>
+          )}
+          <button type="button" className="sr-icon" onClick={() => setFocus((v) => !v)} aria-pressed={focus} aria-label={focus ? 'Show the side panel' : 'Focus on notes'} title={focus ? 'Show the side panel' : 'Focus on notes'}>
+            {focus ? <Minimize2 size={15} aria-hidden="true" /> : <Maximize2 size={15} aria-hidden="true" />}
+          </button>
+        </div>
+      </div>
 
-          <div className="room-studio-row-exercise">
-            <div className="room-exercise-main">
-              <div className="room-exercise-copy">
-                <span className="room-exercise-eyebrow">{t.studio.rooms.activeExercise} · {activeFormat.short}</span>
-                <div className="room-brief-title-row">
-                  <h1 className="room-studio-title">{activeExerciseTitle}</h1>
-                  {activeProblem && (
-                    <span className="room-diff-pill" data-level={activeProblem.difficulty}>
-                      {t.sheets[activeProblem.difficulty?.toLowerCase()] || activeProblem.difficulty}
-                    </span>
-                  )}
-                </div>
-              </div>
-            </div>
-
-            <div className="room-exercise-actions">
-              {activeProblem && (
-                <>
-                  {onOpenProblem && (
-                    <Button variant="outlined" size="sm" className="room-hero-outline-btn" onClick={() => onOpenProblem(activeProblem.slug)}>
-                      {t.studio.rooms.openProblem}
-                    </Button>
-                  )}
-                  {activeProblem.leetcode_url && (
-                    <Button
-                      variant="quiet"
-                      size="sm"
-                      className="room-back-btn"
-                      href={activeProblem.leetcode_url}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                    >
-                      {t.studio.rooms.practice} <ArrowUpRight size={14} aria-hidden="true" />
-                    </Button>
-                  )}
-                </>
-              )}
-              <Button variant="quiet" size="sm" className="room-back-btn" onClick={() => setSwapOpen((v) => !v)}>
-                {swapOpen ? t.studio.rooms.done : t.studio.rooms.change}
-              </Button>
-            </div>
+      {changing && (
+        <div className="sr-card sr-change">
+          <div className="sr-formats is-compact" role="radiogroup" aria-label="Format">
+            {ROOM_FORMATS.map((f) => {
+              const Icon = FORMAT_ICONS[f.id] || Code2;
+              return (
+                <button key={f.id} type="button" role="radio" aria-checked={room.mode === f.id} className={`sr-format ${room.mode === f.id ? 'is-on' : ''}`}
+                  onClick={() => { if (room.mode !== f.id) { update((prev) => switchFormat(prev, f.id)); setHintStep(0); } }}>
+                  <span className="sr-format-top"><Icon size={15} aria-hidden="true" /><strong>{R.formats?.[f.id] || f.label}</strong><em>{f.minutes}m</em></span>
+                </button>
+              );
+            })}
           </div>
+          {room.mode === 'dsa' ? (
+            <ProblemPicker
+              {...{ problems, locale, defaultLocale, topicOf, t }}
+              value={room.problemSlug}
+              autoFocus
+              onChange={(slug) => {
+                const prob = problems.find((p) => p.slug === slug);
+                update((prev) => (prob ? withProblem(prev, prob) : withPrompt(prev, '')));
+                setHintStep(0);
+                setChanging(false);
+              }}
+            />
+          ) : (
+            <PromptPicker mode={room.mode} value={room.promptTitle} onChange={(title) => update((prev) => withPrompt(prev, title))} />
+          )}
+        </div>
+      )}
 
-          {swapOpen && (
-            <div className="room-swap-panel is-dark">
-              <div className="room-format-strip">
-                {ROOM_FORMATS.map((f) => (
-                  <button
-                    key={f.id}
-                    type="button"
-                    className={roomState.mode === f.id ? 'is-active' : ''}
-                    onClick={() => {
-                      const nextFmt = getRoomFormat(f.id);
-                      updateRoomState((prev) => {
-                        const keepNotes = !isLegacyOrDefaultNotes(prev.notes);
-                        const nextSlug = nextFmt.id === 'dsa' ? prev.problemSlug : '';
-                        const prob = nextSlug ? problems.find((p) => p.slug === nextSlug) : null;
-                        const probTitle = prob ? getProblemTitle(prob, locale, defaultLocale) : '';
-                        const nextPrompt = nextFmt.id === 'dsa'
-                          ? probTitle
-                          : (ROOM_PROMPTS[nextFmt.id]?.[0]?.title || nextFmt.label);
-                        return {
-                          ...prev,
-                          mode: nextFmt.id,
-                          problemSlug: nextSlug,
-                          promptTitle: nextPrompt,
-                          notes: keepNotes
-                            ? prev.notes
-                            : buildRoomNotesTemplate(nextFmt.id, {
-                              problem: prob,
-                              problemTitle: probTitle,
-                              promptTitle: nextPrompt,
-                              topicLabel: prob ? getTopicLabel(prob.category_id) : '',
-                            }),
-                          checklist: nextFmt.stages.map(() => false),
-                          timerDurationSec: nextFmt.minutes * 60,
-                          timerRemainingSec: nextFmt.minutes * 60,
-                          timerRunning: false,
-                        };
-                      });
-                    }}
-                  >
-                    {f.label}
+      <div className="sr-room-grid">
+        <div className="sr-main">
+          {problem && (
+            <ExerciseCard {...{ problem, languages, locale, defaultLocale, t, R, topicOf, titleOf, hintStep, setHintStep, isCandidate, onOpenProblem, onOpenViewer }} />
+          )}
+
+          <div className="sr-card sr-notes">
+            <div className="sr-notes-bar">
+              <div className="sr-seg is-compact" role="tablist" aria-label="Notes view">
+                {[['write', R.edit || 'Write'], ['preview', 'Preview']].map(([id, label]) => (
+                  <button key={id} type="button" role="tab" aria-selected={notesView === id} className={notesView === id ? 'is-on' : ''}
+                    onClick={() => { setNotesView(id); if (id === 'write') window.setTimeout(() => textareaRef.current?.focus(), 0); }}>
+                    {label}
                   </button>
                 ))}
               </div>
-
-              {roomState.mode === 'dsa' ? (
-                <div className="room-swap-picker">
-                  <input
-                    type="text"
-                    value={swapQuery}
-                    onChange={(e) => setSwapQuery(e.target.value)}
-                    placeholder="Search 177 DSA problems by title or ID..."
-                  />
-                  <div className="room-swap-list">
-                    {filteredSwapProblems.map((p) => (
-                      <button
-                        key={p.slug}
-                        type="button"
-                        className={`room-swap-item ${roomState.problemSlug === p.slug ? 'is-active' : ''}`}
-                        onClick={() => {
-                          const nextTitle = getProblemTitle(p, locale, defaultLocale);
-                          const topicLabel = getTopicLabel(p.category_id);
-                          updateRoomState((prev) => ({
-                            ...prev,
-                            mode: 'dsa',
-                            problemSlug: p.slug,
-                            promptTitle: nextTitle,
-                            notes: isLegacyOrDefaultNotes(prev.notes)
-                              ? buildRoomNotesTemplate('dsa', {
-                                problem: p,
-                                problemTitle: nextTitle,
-                                topicLabel,
-                              })
-                              : prev.notes,
-                          }));
-                          setRevealedHints({ pattern: false, complexity: false, impl: false });
-                          setSavedRooms(upsertSavedRoom({
-                            roomId: validActiveRoom,
-                            mode: 'dsa',
-                            title: nextTitle,
-                            problemSlug: p.slug,
-                          }));
-                          setSwapOpen(false);
-                        }}
-                      >
-                        <span>{p.leetcode_id}. {getProblemTitle(p, locale, defaultLocale)}</span>
-                        <small>{p.difficulty}</small>
-                      </button>
-                    ))}
-                  </div>
-                </div>
-              ) : (
-                <div className="room-swap-list">
-                  {(ROOM_PROMPTS[roomState.mode] || []).map((pr) => (
-                    <button
-                      key={pr.id}
-                      type="button"
-                      className={`room-swap-item ${roomState.promptTitle === pr.title ? 'is-active' : ''}`}
-                      onClick={() => {
-                        updateRoomState((prev) => ({
-                          ...prev,
-                          problemSlug: '',
-                          promptTitle: pr.title,
-                          notes: isLegacyOrDefaultNotes(prev.notes)
-                            ? buildRoomNotesTemplate(prev.mode, { promptTitle: pr.title })
-                            : prev.notes,
-                        }));
-                        setSavedRooms(upsertSavedRoom({
-                          roomId: validActiveRoom,
-                          mode: roomState.mode,
-                          title: pr.title,
-                          problemSlug: '',
-                        }));
-                        setSwapOpen(false);
-                      }}
-                    >
-                      <span>{pr.title}</span>
-                      <small>{pr.tag}</small>
-                    </button>
-                  ))}
+              {notesView === 'write' && (
+                <div className="sr-snippets" aria-label="Insert">
+                  <button type="button" onClick={() => insertSnippet('```\n', '', '\n```')}>Code</button>
+                  <button type="button" onClick={() => insertSnippet('```mermaid\nflowchart LR\n    ', 'A --> B', '\n```')}>Diagram</button>
+                  <button type="button" onClick={() => insertSnippet('$$\n', '', '\n$$')}>Math</button>
+                  <button type="button" onClick={() => insertSnippet('| ', 'Col 1', ' | Col 2 |\n| --- | --- |\n|  |  |')}>Table</button>
                 </div>
               )}
+              <span className="sr-muted sr-notes-meta">{words} words · saved</span>
             </div>
-          )}
+            {notesView === 'write' ? (
+              <textarea
+                ref={textareaRef}
+                className="sr-notes-input"
+                value={room.notes}
+                onChange={(e) => update({ notes: e.target.value })}
+                onKeyDown={(e) => { if (e.key === 'Escape' || ((e.metaKey || e.ctrlKey) && e.key === 'Enter')) { e.preventDefault(); setNotesView('preview'); } }}
+                placeholder="Markdown, ```code```, $O(n \log n)$ maths and ```mermaid diagrams"
+                spellCheck={false}
+                aria-label="Notes"
+              />
+            ) : (
+              <div className="sr-notes-preview" onDoubleClick={() => { setNotesView('write'); window.setTimeout(() => textareaRef.current?.focus(), 0); }} title="Double-click to write">
+                <RichTextInterpreter content={room.notes} format="markdown" />
+              </div>
+            )}
+          </div>
         </div>
 
-        <div className={`room-studio-grid ${padExpanded ? 'is-expanded' : ''}`}>
-          <div className="room-main-pane">
-            {activeProblem && (() => {
-              const probTitle = getProblemTitle(activeProblem, locale, defaultLocale);
-              const topicLabel = getTopicLabel(activeProblem.category_id);
-              const solutionEntries = activeProblem.solutions
-                ? Object.entries(languages).filter(([id]) => activeProblem.solutions[id])
-                : [];
-              const resourceLinks = resourcesFor(activeProblem.resources, locale, defaultLocale).slice(0, 4);
-
-              return (
-                <Card variant="outlined" className="room-problem-brief-card">
-                  <div className="room-brief-top">
-                    <div className="room-brief-meta">
-                      <span className="room-brief-id">#{activeProblem.leetcode_id}</span>
-                      {topicLabel && <span className="room-brief-tag">{topicLabel}</span>}
-                      {activeProblem.neetcode_lists?.slice(0, 2).map((listName) => (
-                        <span key={listName} className="room-brief-tag is-subtle">{listName}</span>
-                      ))}
-                    </div>
-
-                    <div className="room-hint-toggles">
-                      <button
-                        type="button"
-                        className={`room-hint-toggle ${revealedHints.pattern ? 'is-open' : ''}`}
-                        onClick={() => setRevealedHints((h) => ({ ...h, pattern: !h.pattern }))}
-                      >
-                        <Lightbulb size={13} aria-hidden="true" />
-                        {revealedHints.pattern ? t.studio.rooms.hideHint : t.studio.rooms.hintPattern}
-                      </button>
-                      <button
-                        type="button"
-                        className={`room-hint-toggle ${revealedHints.complexity ? 'is-open' : ''}`}
-                        onClick={() => setRevealedHints((h) => ({ ...h, complexity: !h.complexity }))}
-                      >
-                        <Eye size={13} aria-hidden="true" />
-                        {revealedHints.complexity ? t.studio.rooms.hideComplexity : t.studio.rooms.hintComplexity}
-                      </button>
-                      {(solutionEntries.length > 0 || resourceLinks.length > 0) && (
-                        <button
-                          type="button"
-                          className={`room-hint-toggle ${revealedHints.impl ? 'is-open' : ''}`}
-                          onClick={() => setRevealedHints((h) => ({ ...h, impl: !h.impl }))}
-                        >
-                          <FileCode2 size={13} aria-hidden="true" />
-                          {revealedHints.impl ? t.studio.rooms.hideSolutions : t.studio.rooms.implementation}
-                        </button>
-                      )}
-                    </div>
-                  </div>
-
-                  {(revealedHints.pattern || revealedHints.complexity || revealedHints.impl) && (
-                    <div className="room-hints-drawer">
-                      {revealedHints.pattern && (
-                        <div className="room-hint-item">
-                          <strong>{t.studio.rooms.optimalPattern}</strong>
-                          <span>{activeProblem.optimal_approach || topicLabel || ''}</span>
-                        </div>
-                      )}
-                      {revealedHints.complexity && (
-                        <div className="room-hint-item">
-                          <strong>{t.studio.rooms.targetComplexity}</strong>
-                          <span>
-                            {t.problems.time} <code>{activeProblem.time_complexity || 'O(n)'}</code> · {t.problems.space} <code>{activeProblem.space_complexity || 'O(n)'}</code>
-                          </span>
-                        </div>
-                      )}
-                      {revealedHints.impl && (
-                        <div className="room-hint-impl">
-                          {solutionEntries.length > 0 && (
-                            <div className="room-impl-group">
-                              <strong>{t.studio.rooms.referenceCode}</strong>
-                              <div className="room-impl-pills">
-                                {solutionEntries.map(([langId, langName]) => (
-                                  <button
-                                    key={langId}
-                                    type="button"
-                                    className="room-impl-pill"
-                                    onClick={() => onOpenViewer?.({
-                                      url: activeProblem.solutions[langId],
-                                      title: `${probTitle} — ${langName}`,
-                                      kind: 'code',
-                                      solutionLang: langId,
-                                      solutions: activeProblem.solutions,
-                                      problemTitle: probTitle,
-                                      problemSlug: activeProblem.slug,
-                                    })}
-                                  >
-                                    <LanguageIcon lang={langId} size={14} /> {langName}
-                                  </button>
-                                ))}
-                              </div>
-                            </div>
-                          )}
-                          {resourceLinks.length > 0 && (
-                            <div className="room-impl-group">
-                              <strong>{t.studio.rooms.walkthroughsEditorials}</strong>
-                              <div className="room-impl-pills">
-                                {resourceLinks.map((link) => (
-                                  <button
-                                    key={link.kind + link.url}
-                                    type="button"
-                                    className="room-impl-pill is-resource"
-                                    onClick={() => onOpenViewer?.({
-                                      url: link.url,
-                                      title: `${probTitle} — ${link.title}`,
-                                      kind: link.kind === 'video' ? 'video' : 'article',
-                                      problemTitle: probTitle,
-                                    })}
-                                  >
-                                    {link.kind === 'video' ? <Play size={12} aria-hidden="true" /> : <BookOpen size={12} aria-hidden="true" />}
-                                    <span>{link.title}</span>
-                                  </button>
-                                ))}
-                              </div>
-                            </div>
-                          )}
-                        </div>
-                      )}
-                    </div>
-                  )}
-                </Card>
-              );
-            })()}
-
-            <Card variant="outlined" className="room-pad-card">
-              <div className="room-pad-toolbar">
-                <div className="room-pad-heading">
-                  <span className="room-pad-label">{t.studio.rooms.sharedNotes}</span>
-                  <span className="room-pad-hint">
-                    {editingNotes ? t.studio.rooms.escToRender : t.studio.rooms.clickToEdit}
-                  </span>
-                </div>
-
-                <div className="room-pad-actions">
-                  {editingNotes && (
-                    <div className="room-snippet-bar">
-                      <button
-                        type="button"
-                        onClick={() => insertSnippet('```\n', '', '\n```')}
-                      >
-                        + Code
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => insertSnippet('```mermaid\nflowchart LR\n    ', 'A --> B', '\n```')}
-                      >
-                        + Mermaid
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => insertSnippet('$$\n', '', '\n$$')}
-                      >
-                        + Math
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => insertSnippet('| ', 'Col 1', ' | Col 2 |\n| --- | --- |\n|  |  |')}
-                      >
-                        + Table
-                      </button>
-                    </div>
-                  )}
-
-                  <Button
-                    variant={editingNotes ? 'solid' : 'outlined'}
-                    size="sm"
-                    onClick={() => {
-                      setEditingNotes((v) => {
-                        const next = !v;
-                        if (next) {
-                          window.setTimeout(() => padTextareaRef.current?.focus(), 0);
-                        }
-                        return next;
-                      });
-                    }}
-                  >
-                    {editingNotes ? (
-                      <><Check size={14} aria-hidden="true" /> {t.studio.rooms.done}</>
-                    ) : (
-                      <><Pencil size={14} aria-hidden="true" /> {t.studio.rooms.edit}</>
-                    )}
-                  </Button>
+        {!focus && (
+          <aside className="sr-side" aria-label="Session">
+            <div className="sr-card sr-timer">
+              <div className="sr-card-head">
+                <h2>Timer</h2>
+                <div className="sr-chips" role="group" aria-label="Length">
+                  {TIMER_PRESETS.map((m) => (
+                    <button key={m} type="button" className={room.timerDurationSec === m * 60 ? 'is-on' : ''} aria-pressed={room.timerDurationSec === m * 60} onClick={() => update((prev) => resetTimer(prev, m * 60))}>{m}m</button>
+                  ))}
                 </div>
               </div>
-
-              <div className={`room-pad-body ${editingNotes ? 'is-editing' : 'is-reading'}`}>
-                {editingNotes ? (
-                  <textarea
-                    ref={padTextareaRef}
-                    className="room-pad-textarea"
-                    value={roomState.notes}
-                    onChange={(e) => updateRoomState({ notes: e.target.value })}
-                    onKeyDown={(e) => {
-                      if (e.key === 'Escape' || ((e.metaKey || e.ctrlKey) && e.key === 'Enter')) {
-                        e.preventDefault();
-                        setEditingNotes(false);
-                      }
-                    }}
-                    placeholder="Write Markdown, code blocks, $O(n \log n)$ math, or ```mermaid diagrams..."
-                    spellCheck={false}
-                  />
-                ) : (
-                  <div
-                    className="room-pad-preview is-clickable"
-                    onClick={(e) => {
-                      if (e.target.closest('a, button, summary, details, pre')) return;
-                      setEditingNotes(true);
-                      window.setTimeout(() => padTextareaRef.current?.focus(), 0);
-                    }}
-                    title="Click to edit notes"
-                  >
-                    <RichTextInterpreter content={roomState.notes} format="markdown" />
-                  </div>
-                )}
+              <div className={`sr-timer-face ${timeState}`} aria-live="off">{formatClock(left)}</div>
+              <div className="sr-bar" aria-hidden="true"><span style={{ width: `${timePct}%` }} /></div>
+              {left === 0 && <p className="sr-timer-note">Time’s up. Wrap up and score the session.</p>}
+              <div className="sr-row">
+                <Button variant="solid" size="sm" onClick={toggleTimer}>
+                  {room.timerRunning ? <Pause size={14} aria-hidden="true" /> : <Play size={14} aria-hidden="true" />}
+                  {room.timerRunning ? (R.pause || 'Pause') : left < room.timerDurationSec && left > 0 ? 'Resume' : (R.start || 'Start')}
+                </Button>
+                <Button variant="outlined" size="sm" onClick={() => update((prev) => resetTimer(prev))}>
+                  <RotateCcw size={14} aria-hidden="true" /> {R.reset || 'Reset'}
+                </Button>
               </div>
+            </div>
 
-              <div className="room-pad-footer">
-                <span>Markdown · KaTeX · Mermaid · Live sync</span>
-                <span>{wordCount} words · {lineCount} lines · auto-saved</span>
+            <div className="sr-card sr-stages">
+              <div className="sr-card-head">
+                <h2>{R.stageChecklist || 'Stages'}</h2>
+                <span className="sr-count">{done}/{fmt.stages.length}</span>
               </div>
-            </Card>
-          </div>
+              <div className="sr-bar" aria-hidden="true"><span style={{ width: `${stagePct}%` }} /></div>
+              <ol className="sr-stage-list">
+                {fmt.stages.map((stage, i) => (
+                  <li key={stage}>
+                    <label className={room.checklist[i] ? 'is-done' : ''}>
+                      <input type="checkbox" checked={Boolean(room.checklist[i])}
+                        onChange={() => update((prev) => { const list = [...prev.checklist]; list[i] = !list[i]; return { ...prev, checklist: list }; })} />
+                      <span className="sr-stage-n">{i + 1}</span>
+                      <span>{stage}</span>
+                    </label>
+                  </li>
+                ))}
+              </ol>
+            </div>
 
-          {!padExpanded && (
-            <aside className="room-side-pane">
-              <div className="room-conductor-tabs" role="tablist" aria-label="Conductor tools">
-                <button
-                  type="button"
-                  role="tab"
-                  aria-selected={conductorTab === 'session'}
-                  className={conductorTab === 'session' ? 'is-active' : ''}
-                  onClick={() => setConductorTab('session')}
-                >
-                  {t.studio.rooms.timerStages} ({completedStages}/{activeFormat.stages.length})
-                </button>
-                <button
-                  type="button"
-                  role="tab"
-                  aria-selected={conductorTab === 'rubric'}
-                  className={conductorTab === 'rubric' ? 'is-active' : ''}
-                  onClick={() => setConductorTab('rubric')}
-                >
-                  {avgScore ? `${t.studio.rooms.rubric} · ${avgScore}` : t.studio.rooms.rubricDebrief}
-                </button>
+            <div className="sr-card sr-score">
+              <div className="sr-card-head">
+                <h2>Scorecard</h2>
+                {avg && !isCandidate && <span className="sr-count">{avg} / 4</span>}
               </div>
-
-              {conductorTab === 'session' && (
+              <div className="sr-you-row">
+                <span className="sr-muted">You are</span>
+                <RoleSwitch value={profile.role} onChange={(role) => updateProfile({ role })} t={t} compact />
+              </div>
+              {isCandidate ? (
+                <p className="sr-muted sr-score-hidden">The scorecard is for the interviewer. Switch role to rate the session yourself.</p>
+              ) : (
                 <>
-                  <Card variant="outlined" className="room-widget-card">
-                    <div className="room-widget-head">
-                      <span className="room-widget-title">
-                        <Clock size={15} aria-hidden="true" /> {t.studio.rooms.interviewTimer}
-                      </span>
-                      <div className="room-timer-presets">
-                        {[15, 30, 45, 60].map((mins) => (
-                          <button
-                            key={mins}
-                            type="button"
-                            className={roomState.timerDurationSec === mins * 60 ? 'is-active' : ''}
-                            onClick={() => updateRoomState({
-                              timerDurationSec: mins * 60,
-                              timerRemainingSec: mins * 60,
-                              timerRunning: false,
-                              timerUpdatedAt: Date.now(),
-                            })}
-                          >
-                            {mins}m
-                          </button>
-                        ))}
-                      </div>
-                    </div>
-
-                    <div className={`room-timer-display ${isLowTime ? 'is-warning' : ''}`}>
-                      {formatClock(roomState.timerRemainingSec)}
-                    </div>
-                    <div className="room-progress-track" aria-hidden="true">
-                      <div className="room-progress-fill" style={{ width: `${timerPct}%` }} />
-                    </div>
-
-                    <div className="room-timer-controls">
-                      <Button
-                        variant="solid"
-                        size="sm"
-                        onClick={() => updateRoomState((prev) => ({
-                          ...prev,
-                          timerRunning: !prev.timerRunning,
-                          timerUpdatedAt: Date.now(),
-                        }))}
-                      >
-                        {roomState.timerRunning ? <Pause size={14} aria-hidden="true" /> : <Play size={14} aria-hidden="true" />}
-                        {roomState.timerRunning ? t.studio.rooms.pause : t.studio.rooms.start}
-                      </Button>
-                      <Button
-                        variant="outlined"
-                        size="sm"
-                        onClick={() => updateRoomState((prev) => ({
-                          ...prev,
-                          timerRemainingSec: prev.timerDurationSec,
-                          timerRunning: false,
-                          timerUpdatedAt: Date.now(),
-                        }))}
-                      >
-                        <RotateCcw size={14} aria-hidden="true" /> {t.studio.rooms.reset}
-                      </Button>
-                    </div>
-                  </Card>
-
-                  <Card variant="outlined" className="room-widget-card">
-                    <div className="room-widget-head">
-                      <span className="room-widget-title">{t.studio.rooms.stageChecklist}</span>
-                      <span className="room-stage-count">{completedStages}/{activeFormat.stages.length}</span>
-                    </div>
-                    <div className="room-progress-track" aria-hidden="true">
-                      <div className="room-progress-fill" style={{ width: `${stagePct}%` }} />
-                    </div>
-                    <ul className="room-stage-list">
-                      {activeFormat.stages.map((stage, idx) => (
-                        <li key={idx}>
-                          <label>
-                            <input
-                              type="checkbox"
-                              checked={Boolean(roomState.checklist[idx])}
-                              onChange={() => updateRoomState((prev) => {
-                                const nextList = [...prev.checklist];
-                                nextList[idx] = !nextList[idx];
-                                return { ...prev, checklist: nextList };
-                              })}
-                            />
-                            <span className={roomState.checklist[idx] ? 'is-done' : ''}>{stage}</span>
-                          </label>
-                        </li>
-                      ))}
-                    </ul>
-                  </Card>
-                </>
-              )}
-
-              {conductorTab === 'rubric' && (
-                <Card variant="outlined" className="room-widget-card">
-                  <div className="room-widget-head">
-                    <span className="room-widget-title">{t.studio.rooms.interviewerRubric}</span>
-                    {avgScore && <span className="room-score-avg">{avgScore} / 4.0</span>}
-                  </div>
-
-                  <div className="room-rubric-list">
-                    {RUBRIC_DIMENSIONS.map((dim) => {
-                      const val = roomState.scores?.[dim.id] || 0;
+                  <div className="sr-rubric">
+                    {RUBRIC_DIMENSIONS.map((d) => {
+                      const val = room.scores?.[d.id] || 0;
                       return (
-                        <div key={dim.id} className="room-rubric-row">
-                          <span>{dim.label}</span>
-                          <div className="room-score-pills" role="group" aria-label={dim.label}>
-                            {[1, 2, 3, 4].map((score) => (
-                              <button
-                                key={score}
-                                type="button"
-                                className={val === score ? 'is-active' : ''}
-                                onClick={() => updateRoomState((prev) => ({
-                                  ...prev,
-                                  scores: { ...prev.scores, [dim.id]: prev.scores[dim.id] === score ? 0 : score },
-                                }))}
-                              >
-                                {score}
-                              </button>
+                        <div key={d.id} className="sr-rubric-row">
+                          <span>{d.label}</span>
+                          <div className="sr-scale" role="radiogroup" aria-label={d.label}>
+                            {[1, 2, 3, 4].map((n) => (
+                              <button key={n} type="button" role="radio" aria-checked={val === n} className={val === n ? 'is-on' : ''}
+                                onClick={() => update((prev) => ({ ...prev, scores: { ...prev.scores, [d.id]: prev.scores?.[d.id] === n ? 0 : n } }))}>{n}</button>
                             ))}
                           </div>
                         </div>
                       );
                     })}
                   </div>
-
-                  <div className="room-signal-bar">
-                    <span>{t.studio.rooms.signal}</span>
-                    <strong>{hireSignal}</strong>
-                  </div>
-
-                  <div className="room-debrief-actions">
-                    <Button variant="outlined" size="sm" onClick={() => handleExportDebrief(false)}>
-                      {copiedDebrief ? <Check size={14} aria-hidden="true" /> : <Copy size={14} aria-hidden="true" />}
-                      {copiedDebrief ? t.studio.rooms.copied : t.studio.rooms.copyDebrief}
-                    </Button>
-                    <Button variant="solid" size="sm" onClick={() => handleExportDebrief(true)}>
-                      <Download size={14} aria-hidden="true" /> {t.studio.rooms.exportMd}
-                    </Button>
-                  </div>
-                </Card>
+                  <div className={`sr-signal ${avg ? 'is-set' : ''}`}><span>{R.signal || 'Signal'}</span><strong>{signal}</strong></div>
+                </>
               )}
-            </aside>
-          )}
-        </div>
-      </section>
-    );
-  }
+              <div className="sr-row">
+                <Button variant="outlined" size="sm" onClick={() => debrief(false)}>
+                  {copied === 'debrief' ? <Check size={14} aria-hidden="true" /> : <Copy size={14} aria-hidden="true" />} {copied === 'debrief' ? (R.copied || 'Copied') : (R.copyDebrief || 'Copy debrief')}
+                </Button>
+                <Button variant="outlined" size="sm" onClick={() => debrief(true)}>
+                  <Download size={14} aria-hidden="true" /> {R.exportMd || 'Export .md'}
+                </Button>
+              </div>
+            </div>
+          </aside>
+        )}
+      </div>
+    </section>
+  );
+}
 
-  // ==================== OVERHAULED ROOMS LOBBY ====================
+// The problem, its links, and hints revealed one step at a time.
+function ExerciseCard({ problem, languages, locale, defaultLocale, t, R, topicOf, titleOf, hintStep, setHintStep, isCandidate, onOpenProblem, onOpenViewer }) {
+  const title = titleOf(problem);
+  const solutions = problem.solutions ? Object.entries(languages).filter(([id]) => problem.solutions[id]) : [];
+  const resources = resourcesFor(problem.resources, locale, defaultLocale).slice(0, 4);
+  const practiceUrl = problem.problem_url || problem.leetcode_url;
+  const hasStep3 = solutions.length > 0 || resources.length > 0;
+  const steps = [
+    { n: 1, icon: Lightbulb, label: 'Pattern', body: problem.optimal_approach || topicOf(problem.category_id) },
+    { n: 2, icon: Eye, label: 'Target complexity', body: <>{t.problems?.time || 'Time'} <code>{problem.time_complexity || '—'}</code> · {t.problems?.space || 'Space'} <code>{problem.space_complexity || '—'}</code></> },
+    ...(hasStep3 ? [{ n: 3, icon: FileCode2, label: 'Solutions & walkthroughs' }] : []),
+  ];
   return (
-    <section className="page-section rooms-page rooms-lobby-v2">
-      <div className="rooms-hero-banner">
-        <div className="rooms-hero-copy">
-          <h1 lang={locale}>{title}<span>.</span></h1>
-          <p>{t.rooms.subtitle}</p>
-
-          {directory && (
-            <form className="rooms-quick-join" onSubmit={handleJoin}>
-              <label className="visually-hidden" htmlFor="room-invite">{t.rooms.placeholder}</label>
-              <input
-                id="room-invite"
-                type="text"
-                value={invite}
-                required
-                placeholder={t.rooms.placeholder}
-                autoCapitalize="none"
-                spellCheck={false}
-                aria-invalid={Boolean(error)}
-                aria-describedby={error ? 'invite-error' : undefined}
-                onChange={(event) => { setInvite(event.target.value); setError(''); }}
-              />
-              <Button variant="solid" type="submit">
-                {t.rooms.joinBtn} <ArrowRight size={15} aria-hidden="true" />
-              </Button>
-            </form>
-          )}
-          {error && <p id="invite-error" className="rooms-hero-error" role="alert">{error}</p>}
+    <div className="sr-card sr-exercise">
+      <div className="sr-exercise-head">
+        <div className="sr-tags">
+          <span className="sr-tag sr-tag--num">{problemNumber(problem)}</span>
+          {topicOf(problem.category_id) && <span className="sr-tag">{topicOf(problem.category_id)}</span>}
+          {(problem.neetcode_lists || []).slice(0, 2).map((l) => <span key={l} className="sr-tag is-subtle">{l}</span>)}
         </div>
-
-        <div className="rooms-hero-stage" aria-hidden="true">
-          <div className="legal-orbit-ring ring-1" />
-          <div className="legal-orbit-ring ring-2" />
-          <Mascot mood="happy" size={134} label="Ember mock interview host" />
-          <span className="rooms-hero-status">
-            <span className="room-live-dot" /> {t.studio.rooms.liveSyncReady}
-          </span>
+        <div className="sr-row">
+          {onOpenProblem && <button type="button" className="sr-ghost-btn" onClick={() => onOpenProblem(problem.slug)}><BookOpen size={14} aria-hidden="true" /> {R.openProblem || 'Open problem'}</button>}
+          {practiceUrl && <a className="sr-ghost-btn" href={practiceUrl} target="_blank" rel="noopener noreferrer">{R.practice || 'Practice'} <ArrowUpRight size={14} aria-hidden="true" /></a>}
         </div>
       </div>
 
-      {directory ? (
-        <div className="room-grid room-lobby-grid">
-          <Card variant="outlined" className="study-panel room-setup-card">
-            <div className="rooms-intro">
-              <div>
-                <h2>{t.rooms.startTitle}</h2>
-                <p>{t.rooms.startDesc}</p>
-              </div>
-            </div>
-
-            <div className="room-step-block">
-              <span className="room-step-label">{t.studio.rooms.stepFormat}</span>
-              <div className="room-format-grid" role="radiogroup" aria-label={t.studio.rooms.stepFormat}>
-                {ROOM_FORMATS.map((fmt) => {
-                  const Icon = FORMAT_ICONS[fmt.id] || Code2;
-                  return (
-                    <button
-                      key={fmt.id}
-                      type="button"
-                      className={`room-format-tile ${setupMode === fmt.id ? 'is-active' : ''}`}
-                      aria-checked={setupMode === fmt.id}
-                      role="radio"
-                      onClick={() => {
-                        setSetupMode(fmt.id);
-                        if (fmt.id !== 'dsa') {
-                          setSelectedPrompt(ROOM_PROMPTS[fmt.id]?.[0]?.title || '');
-                        }
-                      }}
-                    >
-                      <div className="room-format-tile-top">
-                        <span className="room-format-tile-title">
-                          <Icon size={15} aria-hidden="true" />
-                          <strong>{t.studio.rooms.formats[fmt.id] || fmt.label}</strong>
-                        </span>
-                        <span>{fmt.minutes}m</span>
-                      </div>
-                      <small>{fmt.description}</small>
-                    </button>
-                  );
-                })}
-              </div>
-            </div>
-
-            <div className="room-step-block">
-              <span className="room-step-label">{t.studio.rooms.stepIdentity}</span>
-              <div className="room-identity-row">
-                <label className="room-field-stack">
-                  <span>{t.studio.rooms.displayName}</span>
-                  <input
-                    type="text"
-                    value={profile.name}
-                    onChange={(e) => updateProfile({ name: e.target.value })}
-                    placeholder="e.g. Alex"
-                    maxLength={32}
-                  />
-                </label>
-              </div>
-            </div>
-
-            <div className="room-step-block">
-              <span className="room-step-label">{t.studio.rooms.stepAttach}</span>
-              {setupMode === 'dsa' ? (
-                <div className="room-attach-row">
-                  <div className="room-attach-select">
-                    <SelectDropdown
-                      ariaLabel={t.studio.rooms.stepAttach}
-                      value={selectedSlug}
-                      onChange={setSelectedSlug}
-                      options={problemOptions}
-                    />
-                  </div>
-                  <Button variant="outlined" size="sm" onClick={pickRandomProblem} title={t.studio.rooms.random}>
-                    <Shuffle size={14} aria-hidden="true" /> {t.studio.rooms.random}
-                  </Button>
-                </div>
-              ) : (
-                <div className="room-prompt-chips">
-                  {(ROOM_PROMPTS[setupMode] || []).map((pr) => (
-                    <button
-                      key={pr.id}
-                      type="button"
-                      className={`room-prompt-chip ${selectedPrompt === pr.title ? 'is-active' : ''}`}
-                      onClick={() => setSelectedPrompt(pr.title)}
-                    >
-                      {pr.title}
-                    </button>
-                  ))}
-                </div>
-              )}
-            </div>
-
-            <div className="rooms-actions room-launch-bar">
-              <Button variant="solid" onClick={() => launchNewRoom(false)}>
-                <Plus size={15} aria-hidden="true" /> {t.rooms.createRoom}
-              </Button>
-              <Button variant="outlined" onClick={() => launchNewRoom(true)}>
-                {t.rooms.openColabs} <ArrowUpRight size={15} aria-hidden="true" />
-              </Button>
-            </div>
-            {children}
-          </Card>
-
-          <Card variant="outlined" className="study-panel room-recent-card">
-            <div className="room-widget-head">
-              <div>
-                <h2>{t.studio.rooms.recentSessions}</h2>
-                <p className="room-recent-sub">{t.studio.rooms.recentSub}</p>
-              </div>
-              <span className="room-stage-count">{savedRooms.length}</span>
-            </div>
-
-            {savedRooms.length === 0 ? (
-              <div className="room-recent-empty">
-                <Mascot mood="idle" size={88} label={t.studio.rooms.recentSessions} />
-                <p>{t.studio.rooms.recentEmpty}</p>
-                <a className="external-room" href={directory.href} target="_blank" rel="noopener noreferrer">
-                  {t.rooms.openColabs} <ArrowUpRight size={15} aria-hidden="true" />
-                </a>
-              </div>
-            ) : (
-              <>
-                <ul className="room-recent-list">
-                  {savedRooms.map((item) => {
-                    const fmt = getRoomFormat(item.mode);
-                    const colabs = roomEditor(item.roomId, directory, { question: item.problemSlug });
-                    return (
-                      <li key={item.roomId} className="room-recent-item">
-                        <button
-                          type="button"
-                          className="room-recent-open"
-                          onClick={() => {
-                            const params = new URLSearchParams({ room: item.roomId, mode: item.mode });
-                            if (item.problemSlug) params.set('problem', item.problemSlug);
-                            onNavigate?.(`/rooms?${params.toString()}`);
-                          }}
-                        >
-                          <span className="room-format-pill">{fmt.short}</span>
-                          <span className="room-recent-copy">
-                            <strong>{item.title || fmt.label}</strong>
-                            <small>#{item.roomId} · {formatRelativeTime(item.updatedAt)}</small>
-                          </span>
-                        </button>
-                        <div className="room-recent-actions">
-                          <button
-                            type="button"
-                            className="icon-btn"
-                            aria-label="Copy room invite"
-                            title="Copy room invite"
-                            onClick={() => copyRoomLink(item.roomId, item.mode, item.problemSlug)}
-                          >
-                            {copiedId === item.roomId ? <Check size={14} aria-hidden="true" /> : <Copy size={14} aria-hidden="true" />}
-                          </button>
-                          {colabs && (
-                            <a
-                              className="icon-btn"
-                              href={colabs.href}
-                              target="_blank"
-                              rel="noopener noreferrer"
-                              aria-label="Open in Colabs"
-                              title="Open in Colabs"
-                            >
-                              <ExternalLink size={14} aria-hidden="true" />
-                            </a>
-                          )}
-                          <button
-                            type="button"
-                            className="icon-btn"
-                            aria-label="Remove room"
-                            title="Remove room"
-                            onClick={() => setSavedRooms(removeSavedRoom(item.roomId))}
-                          >
-                            <Trash2 size={14} aria-hidden="true" />
-                          </button>
-                        </div>
-                      </li>
-                    );
-                  })}
-                </ul>
-                <div className="room-join-secondary">
-                  <a className="external-room" href={directory.href} target="_blank" rel="noopener noreferrer">
-                    {t.rooms.openColabs} <ArrowUpRight size={15} aria-hidden="true" />
-                  </a>
-                </div>
-              </>
-            )}
-          </Card>
+      <div className="sr-hints">
+        <div className="sr-hints-head">
+          <span>Hints</span>
+          <span className="sr-muted">{hintStep}/{steps.length} revealed</span>
+          {hintStep > 0 && <button type="button" className="sr-link" onClick={() => setHintStep(0)}>Hide all</button>}
         </div>
-      ) : (
-        <p>{t.rooms.unavailable}</p>
-      )}
-    </section>
+        <ol className="sr-hint-steps">
+          {steps.map((s) => {
+            const open = hintStep >= s.n;
+            const next = hintStep === s.n - 1;
+            const Icon = s.icon;
+            const locked = s.n === 3 && isCandidate;
+            return (
+              <li key={s.n} className={open ? 'is-open' : ''}>
+                {open ? (
+                  <div className="sr-hint-body">
+                    <strong><Icon size={14} aria-hidden="true" /> {s.label}</strong>
+                    {s.n < 3 ? <span>{s.body}</span> : (
+                      <div className="sr-hint-links">
+                        {solutions.map(([id, name]) => (
+                          <button key={id} type="button" className="sr-pill" onClick={() => onOpenViewer?.({
+                            url: problem.solutions[id], title: `${title} — ${name}`, kind: 'code', solutionLang: id,
+                            solutions: problem.solutions, problemTitle: title, problemSlug: problem.slug,
+                          })}><LanguageIcon lang={id} size={13} /> {name}</button>
+                        ))}
+                        {resources.map((r) => (
+                          <button key={r.kind + r.url} type="button" className="sr-pill is-resource" onClick={() => onOpenViewer?.({
+                            url: r.url, title: `${title} — ${r.title}`, kind: r.kind === 'video' ? 'video' : 'article', problemTitle: title,
+                          })}>{r.kind === 'video' ? <Play size={12} aria-hidden="true" /> : <BookOpen size={12} aria-hidden="true" />}<span>{r.title}</span></button>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                ) : (
+                  <button type="button" className="sr-hint-reveal" disabled={!next || locked} onClick={() => setHintStep(s.n)}
+                    title={locked ? 'Hidden while you are the candidate' : next ? `Reveal ${s.label.toLowerCase()}` : 'Reveal the earlier hints first'}>
+                    <Icon size={14} aria-hidden="true" /> {s.n}. {locked ? `${s.label} (hidden for candidates)` : `Reveal ${s.label.toLowerCase()}`}
+                  </button>
+                )}
+              </li>
+            );
+          })}
+        </ol>
+      </div>
+    </div>
   );
 }

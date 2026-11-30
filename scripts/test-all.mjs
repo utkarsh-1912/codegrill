@@ -207,6 +207,35 @@ assert.equal(parseExternalPracticeUrl('https://atcoder.jp/contests/abc380/tasks/
 assert.equal(parseExternalPracticeUrl('https://www.codechef.com/problems/FLOW001').platform, 'codechef');
 assert.equal(parseExternalPracticeUrl('https://www.geeksforgeeks.org/problems/kadanes-algorithm-1587115620/1').platform, 'gfg');
 
+// 15a. Study room timer (ends at a time, not tick by tick) and default prompts
+{
+  const { createDefaultRoomState: fresh, startTimer, pauseTimer, resetTimer, settleTimer, timerRemaining, defaultPromptTitle, readRoomState: readState, buildRoomDebriefMarkdown: debrief } = await import('../src/rooms.mjs');
+  const s0 = fresh('dsa');
+  assert.equal(timerRemaining(s0, 0), 45 * 60);
+  const running = startTimer(s0, 1_000_000);
+  assert.equal(running.timerEndsAt, 1_000_000 + 45 * 60 * 1000);
+  assert.equal(timerRemaining(running, 1_000_000 + 61_000), 45 * 60 - 61, 'counts from the end time, not ticks');
+  const paused = pauseTimer(running, 1_000_000 + 120_000);
+  assert.equal(paused.timerRunning, false);
+  assert.equal(timerRemaining(paused, 9e12), 45 * 60 - 120, 'paused time stays put');
+  const resumed = startTimer(paused, 2_000_000);
+  assert.equal(timerRemaining(resumed, 2_000_000), 45 * 60 - 120);
+  assert.equal(settleTimer(resumed, 2_000_000 + 99 * 60_000).timerRunning, false, 'stops at zero');
+  assert.equal(timerRemaining(resetTimer(resumed, 30 * 60), 0), 30 * 60);
+  assert.equal(resetTimer(resumed, 5).timerDurationSec, 60, 'at least a minute');
+  assert.equal(fresh('hld').promptTitle, defaultPromptTitle('hld'), 'non-DSA rooms always have a prompt');
+  assert.equal(fresh('dsa').promptTitle, '');
+  assert.match(debrief({ roomId: 'r1', mode: 'dsa', role: 'interviewer' }), /\*\*Your Role\*\*: Interviewer/);
+  // A room saved before end times: its running timer keeps the time it had left.
+  const mem = new Map();
+  globalThis.localStorage = { getItem: (k) => mem.get(k) ?? null, setItem: (k, v) => mem.set(k, String(v)), removeItem: (k) => mem.delete(k) };
+  mem.set('codegrill:room-state:oldroom1', JSON.stringify({ mode: 'hld', timerRunning: true, timerRemainingSec: 600, timerUpdatedAt: 5_000, promptTitle: '' }));
+  const migrated = readState('oldroom1', 'hld');
+  assert.equal(migrated.timerEndsAt, 5_000 + 600_000);
+  assert.equal(migrated.promptTitle, defaultPromptTitle('hld'));
+  delete globalThis.localStorage;
+}
+
 // 15b. Public question API mapping (used by Utkristi CoLabs rooms)
 {
   const cats = [{ id: 'arrays-hashing', labels: { en: 'Arrays & Hashing' } }];

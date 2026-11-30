@@ -198,6 +198,44 @@ export function getRoomFormat(formatId) {
   return ROOM_FORMATS.find((f) => f.id === formatId) || ROOM_FORMATS[0];
 }
 
+// The first prompt of a non-DSA format: rooms opened by link always have something to work on.
+export function defaultPromptTitle(mode) {
+  return ROOM_PROMPTS[mode]?.[0]?.title || '';
+}
+
+// --- Timer -----------------------------------------------------------------------------------
+// A running timer stores when it ends (timerEndsAt, epoch ms) rather than counting down tick by
+// tick, so it stays right in background tabs, after a reload, and across tabs of the room.
+
+// Seconds left at `now`.
+export function timerRemaining(state, now = Date.now()) {
+  if (!state) return 0;
+  if (state.timerRunning && Number(state.timerEndsAt) > 0) {
+    return Math.max(0, Math.ceil((Number(state.timerEndsAt) - now) / 1000));
+  }
+  return Math.max(0, Math.round(Number(state.timerRemainingSec) || 0));
+}
+
+export function startTimer(state, now = Date.now()) {
+  const left = timerRemaining(state, now) || Math.max(1, Number(state.timerDurationSec) || 0);
+  return { ...state, timerRunning: true, timerRemainingSec: left, timerEndsAt: now + left * 1000, timerUpdatedAt: now };
+}
+
+export function pauseTimer(state, now = Date.now()) {
+  return { ...state, timerRunning: false, timerRemainingSec: timerRemaining(state, now), timerEndsAt: 0, timerUpdatedAt: now };
+}
+
+export function resetTimer(state, durationSec = state?.timerDurationSec, now = Date.now()) {
+  const d = Math.max(60, Math.round(Number(durationSec) || 0));
+  return { ...state, timerRunning: false, timerDurationSec: d, timerRemainingSec: d, timerEndsAt: 0, timerUpdatedAt: now };
+}
+
+// A finished timer stops (and keeps 0 left).
+export function settleTimer(state, now = Date.now()) {
+  if (state?.timerRunning && timerRemaining(state, now) === 0) return { ...state, timerRunning: false, timerRemainingSec: 0, timerEndsAt: 0 };
+  return state;
+}
+
 export function isValidRoomId(id) {
   return typeof id === 'string' && roomIdPattern.test(id.trim());
 }
@@ -354,6 +392,7 @@ export function isLegacyOrDefaultNotes(notes) {
 
 export function createDefaultRoomState(mode = 'dsa', { problem = null, problemSlug = '', problemTitle = '', promptTitle = '', topicLabel = '' } = {}) {
   const fmt = getRoomFormat(mode);
+  if (!promptTitle && !problemTitle && fmt.id !== 'dsa') promptTitle = defaultPromptTitle(fmt.id);
   return {
     mode: fmt.id,
     problemSlug: problem?.slug || problemSlug || '',
@@ -364,6 +403,7 @@ export function createDefaultRoomState(mode = 'dsa', { problem = null, problemSl
     timerDurationSec: fmt.minutes * 60,
     timerRemainingSec: fmt.minutes * 60,
     timerRunning: false,
+    timerEndsAt: 0,
     timerUpdatedAt: Date.now(),
     updatedAt: Date.now(),
   };
@@ -378,9 +418,15 @@ export function readRoomState(roomId, fallbackMode = 'dsa', extras = {}) {
       const checklist = Array.isArray(raw.checklist) && raw.checklist.length === fmt.stages.length
         ? raw.checklist.map(Boolean)
         : fmt.stages.map(() => false);
+      // Rooms saved before timerEndsAt: a running timer ends where its last tick said.
+      const timerEndsAt = raw.timerRunning
+        ? (Number(raw.timerEndsAt) > 0 ? Number(raw.timerEndsAt) : (Number(raw.timerUpdatedAt) || Date.now()) + (Number(raw.timerRemainingSec) || 0) * 1000)
+        : 0;
       return {
         ...createDefaultRoomState(fmt.id, extras),
         ...raw,
+        timerEndsAt,
+        promptTitle: raw.promptTitle || (fmt.id === 'dsa' ? '' : defaultPromptTitle(fmt.id)),
         mode: fmt.id,
         checklist,
         scores: {
@@ -438,7 +484,7 @@ export function buildRoomDebriefMarkdown({
     '',
     `- **Format**: ${fmt.label}`,
     `- **Exercise**: ${exerciseTitle || 'Open Session'}`,
-    `- **Your Role**: ${role}`,
+    `- **Your Role**: ${ROOM_ROLES.find((r) => r.id === role)?.label || role || 'Peer'}`,
     `- **Participants**: ${participants.length ? participants.join(', ') : 'Solo / Local'}`,
     `- **Time Spent**: ${elapsedMin} min`,
     `- **Signal**: ${signal} (${avg} / 4.0)`,
