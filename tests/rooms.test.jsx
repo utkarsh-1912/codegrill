@@ -77,10 +77,11 @@ describe('Study rooms lobby', () => {
     renderRooms();
     fireEvent.click(screen.getByRole('button', { name: 'Remove room' }));
     expect(confirm).toHaveBeenCalled();
-    expect(screen.getByText('Two Sum')).toBeInTheDocument();
+    expect(screen.getByText('#keepme12', { exact: false })).toBeInTheDocument();
     confirm.mockReturnValue(true);
     fireEvent.click(screen.getByRole('button', { name: 'Remove room' }));
-    expect(screen.queryByText('Two Sum')).toBeNull();
+    expect(screen.queryByText('#keepme12', { exact: false })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Remove room' })).toBeNull();
   });
 });
 
