@@ -137,16 +137,16 @@ npm run build   # Build production bundle to dist/
 
 ## Utkristi Colabs rooms
 
-Colabs servers can list Codegrill as a **problem source**: interviewers search Codegrill's
+Colabs Enterprise users can add Codegrill as a **problem source**: interviewers search Codegrill's
 questions from a room's Problem card and import them. Organisers open the reference solutions
 privately, and candidates never see them. The question API (`/api/questions`) answers Colabs'
 problem-source contract (see Colabs `docs/integrations.md`).
 
 1. Pick a long random partner key and set `PARTNER_API_KEYS=<key>` here (comma-separate several).
-2. On the Colabs server, set:
-   ```
-   PROBLEM_SOURCES=[{"id":"codegrill","name":"Codegrill","url":"https://codegrill.vercel.app/api","apiKey":"<key>","codeHosts":["raw.githubusercontent.com"],"linkHosts":["codegrill.vercel.app"]}]
-   ```
+2. In Colabs (Enterprise), open **Settings → Integrations → Problem sources → Add a source**:
+   name `Codegrill`, id `codegrill`, API URL `https://codegrill.vercel.app/api`, API key `<key>`,
+   solution file hosts `raw.githubusercontent.com`, link hosts `codegrill.vercel.app`. Press
+   **Test**, then **Add source**.
 3. The **Colabs** buttons in Study rooms open `…/editor/<room>?import=codegrill:<slug>`, which
    imports the question when the room has no problem yet. If Colabs uses another source id, set
    `VITE_COLLAB_SOURCE_ID`.

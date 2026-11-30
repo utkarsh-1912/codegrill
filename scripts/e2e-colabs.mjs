@@ -1,6 +1,7 @@
 #!/usr/bin/env node
-// End to end: Codegrill as a problem source of a Utkristi Colabs server, and Codegrill's
-// questions pushed into Colabs rooms through Colabs' integrations API (API keys).
+// End to end: Codegrill as a problem source that an Enterprise user adds in Colabs (Settings >
+// Integrations), and Codegrill's questions pushed into Colabs rooms through Colabs'
+// integrations API ({ problem: { source, id } }, API keys).
 //
 //   npm run e2e:colabs                # API and room-socket checks
 //   npm run e2e:colabs -- --browser   # also drive the Problem card in headless Chrome
@@ -88,14 +89,14 @@ function ensureColabsTestBuild() {
   if (r.status !== 0) throw new Error('Colabs client build failed');
 }
 
-async function startColabs(codegrillBase) {
+async function startColabs() {
   const port = await freePort();
   const env = { ...process.env };
-  for (const k of Object.keys(env)) if (/^(DATABASE_URL|NEON_|REDIS_URL|PROBLEM_SOURCES)/.test(k)) delete env[k];
+  for (const k of Object.keys(env)) if (/^(DATABASE_URL|NEON_|REDIS_URL|PROBLEM_SOURCES|SECRETS_ENCRYPTION_KEY)/.test(k)) delete env[k];
   Object.assign(env, {
     E2E_TEST_MODE: '1', NODE_ENV: 'test', PORT: String(port), PGLITE_PATH: ensurePglite(), DATABASE_URL: 'pglite:memory', LOG_FORMAT: 'text', CORS_ORIGINS: '',
     APP_URL: `http://127.0.0.1:${port}`,
-    PROBLEM_SOURCES: JSON.stringify([{ id: SOURCE_ID, name: 'Codegrill', url: `${codegrillBase}/api`, apiKey: PARTNER_KEY, codeHosts: ['raw.githubusercontent.com'], linkHosts: ['codegrill.vercel.app'] }]),
+    SECRETS_ENCRYPTION_KEY: `e2e-${Math.random().toString(36).slice(2)}`, // encrypts the source's API key at rest
   });
   const proc = spawn(process.execPath, ['server.js'], { cwd: COLABS, env, stdio: ['ignore', 'pipe', 'pipe'] });
   const out = [];
@@ -159,16 +160,19 @@ async function main() {
   if (BROWSER) ensureColabsTestBuild();
   const cg = await startCodegrill();
   log(`Codegrill API: ${cg.base} (partner key required)`);
-  const colabs = await startColabs(cg.base);
+  const colabs = await startColabs();
   const C = colabs.base;
   log(`Colabs (E2E test mode): ${C}`);
   const sockets = [];
   try {
-    for (const uid of ['alice', 'carol']) ok(await call(C, 'POST', '/api/user/sync', { as: uid, body: { uid, email: `${uid}@test.example`, name: uid } }), `sync ${uid}`);
+    for (const uid of ['alice', 'carol', 'dave']) ok(await call(C, 'POST', '/api/user/sync', { as: uid, body: { uid, email: `${uid}@test.example`, name: uid } }), `sync ${uid}`);
+    // Integrations are Enterprise: alice (the interviewer) and dave are; carol (the candidate) isn't.
+    for (const uid of ['alice', 'dave']) ok(await call(C, 'POST', '/api/e2e/plan', { as: uid, body: { plan: 'enterprise' } }), `plan ${uid}`);
     const startsAt = new Date(Date.now() + 2 * 60000).toISOString();
     const { meeting } = ok(await call(C, 'POST', '/api/meetings', { as: 'alice', body: { title: 'Codegrill interview', startsAt, durationMin: 60, invitees: ['carol@test.example'], access: 'public' } }), 'create meeting');
     const room = meeting.roomId;
-    log(`Seeded alice (interviewer) and carol (candidate); live interview in room ${room}\n`);
+    log(`Seeded alice (interviewer, Enterprise), carol (candidate, Free), dave (Enterprise); live interview in room ${room}\n`);
+    const SOURCE = { name: 'Codegrill', id: SOURCE_ID, url: `${cg.base}/api`, apiKey: PARTNER_KEY, codeHosts: 'raw.githubusercontent.com', linkHosts: 'codegrill.vercel.app' };
 
     await check('Codegrill question API needs the partner key', async () => {
       assert.equal((await call(cg.base, 'GET', '/api/questions?q=two')).status, 401);
@@ -178,25 +182,40 @@ async function main() {
       assert.ok(q.solutions.length > 0 && q.solutions.every((s) => s.codeUrl.startsWith('https://raw.githubusercontent.com/')));
     });
 
-    await check('Colabs lists Codegrill as a problem source, without its key', async () => {
-      const r = ok(await call(C, 'GET', '/api/problem-sources'), 'sources');
-      assert.deepEqual(r.sources, [{ id: SOURCE_ID, name: 'Codegrill' }]);
-      assert.equal(JSON.stringify(r).includes(PARTNER_KEY), false);
+    await check('integrations are Enterprise only: a Free user can\'t add keys or sources', async () => {
+      assert.deepEqual(ok(await call(C, 'GET', '/api/integrations/status', { as: 'carol' }), 'status'), { allowed: false, enterprise: false, grandfathered: false });
+      assert.equal((await call(C, 'POST', '/api/integrations/sources', { as: 'carol', body: SOURCE })).status, 402);
+      assert.equal((await call(C, 'POST', '/api/integrations/keys', { as: 'carol', body: { name: 'mine' } })).status, 402);
+      assert.equal(ok(await call(C, 'GET', '/api/integrations/status', { as: 'alice' }), 'status').enterprise, true);
+    });
+
+    await check('an Enterprise user tests and adds Codegrill as a problem source; its key is never shown again', async () => {
+      const tested = ok(await call(C, 'POST', '/api/integrations/sources/test', { as: 'alice', body: SOURCE }), 'test source');
+      assert.ok(tested.total > 100, `questions: ${tested.total}`);
+      assert.equal((await call(C, 'POST', '/api/integrations/sources/test', { as: 'alice', body: { ...SOURCE, apiKey: 'wrong-key-000000000' } })).status, 502, 'a wrong key is reported');
+      const saved = ok(await call(C, 'POST', '/api/integrations/sources', { as: 'alice', body: SOURCE }), 'save source');
+      assert.equal(saved.id, SOURCE_ID);
+      const listed = ok(await call(C, 'GET', '/api/integrations/sources', { as: 'alice' }), 'list sources');
+      assert.equal(listed.sources[0].hasKey, true);
+      assert.equal(JSON.stringify(listed).includes(PARTNER_KEY), false);
+      assert.deepEqual(ok(await call(C, 'GET', '/api/problem-sources', { as: 'alice' }), 'sources').sources, [{ id: SOURCE_ID, name: 'Codegrill', mine: true }]);
+      assert.deepEqual(ok(await call(C, 'GET', '/api/problem-sources'), 'guest sources').sources, [], 'sources belong to the person who added them');
     });
 
     await check('search through Colabs reaches Codegrill and returns no solutions', async () => {
-      const r = ok(await call(C, 'GET', `/api/problem-sources/${SOURCE_ID}/questions?q=two%20sum`), 'search');
+      assert.equal((await call(C, 'GET', `/api/problem-sources/${SOURCE_ID}/questions?q=two`)).status, 404, 'not for guests');
+      const r = ok(await call(C, 'GET', `/api/problem-sources/${SOURCE_ID}/questions?q=two%20sum`, { as: 'alice' }), 'search');
       assert.ok(r.questions.some((q) => q.id === 'two-sum'), JSON.stringify(r).slice(0, 300));
       assert.ok(r.topics.length > 0);
       assert.doesNotMatch(JSON.stringify(r), /raw\.githubusercontent|codeUrl|approach/);
-      const cf = ok(await call(C, 'GET', `/api/problem-sources/${SOURCE_ID}/questions?platform=codeforces&difficulty=easy`), 'filtered');
+      const cf = ok(await call(C, 'GET', `/api/problem-sources/${SOURCE_ID}/questions?platform=codeforces&difficulty=easy`, { as: 'alice' }), 'filtered');
       assert.ok(cf.questions.length > 0 && cf.questions.every((q) => q.platform === 'codeforces' && q.difficulty === 'Easy'));
     });
 
     let imported;
     await check('import gives the room a statement link, and no solution data', async () => {
-      imported = ok(await call(C, 'GET', `/api/problem-sources/${SOURCE_ID}/questions/two-sum/import`), 'import');
-      assert.deepEqual(imported.link, { source: SOURCE_ID, id: 'two-sum', title: 'Two Sum', url: 'https://codegrill.vercel.app/problems?problem=two-sum' });
+      imported = ok(await call(C, 'GET', `/api/problem-sources/${SOURCE_ID}/questions/two-sum/import`, { as: 'alice' }), 'import');
+      assert.deepEqual(imported.link, { source: SOURCE_ID, owner: 'alice', id: 'two-sum', title: 'Two Sum', url: 'https://codegrill.vercel.app/problems?problem=two-sum' });
       assert.match(imported.text, /leetcode\.com\/problems\/two-sum/); // LeetCode itself is unreachable in test mode
       assert.doesNotMatch(JSON.stringify(imported), /raw\.githubusercontent|codeUrl|One-Pass|approach/i);
     });
@@ -243,15 +262,25 @@ async function main() {
       const listed = ok(await call(C, 'GET', '/api/integrations/keys', { as: 'alice' }), 'list keys');
       assert.equal(JSON.stringify(listed).includes(key), false, 'the key is shown only once');
       assert.equal((await call(C, 'GET', '/api/integrations/keys', { as: 'carol' })).data.keys.length, 0);
-      // What a system holding the key does: read the question from Codegrill, push it to Colabs.
-      const q = ok(await call(cg.base, 'GET', '/api/questions/valid-anagram', { partner: PARTNER_KEY }), 'question');
+      // A system holding the key names a question by its source and id; Colabs fetches it.
+      const bySource = ok(await call(C, 'POST', '/api/v1/rooms', { key, body: { name: 'Two Sum interview', problem: { source: SOURCE_ID, id: 'two-sum' } } }), 'room by source');
+      const bs = ok(await call(C, 'GET', `/api/v1/rooms/${bySource.roomId}/problem`, { key }), 'room problem');
+      assert.match(bs.text, /# #1\. Two Sum/);
+      assert.match(bs.text, /leetcode\.com\/problems\/two-sum/);
+      assert.deepEqual({ source: bs.source.source, id: bs.source.id }, { source: SOURCE_ID, id: 'two-sum' });
+      const sol = ok(await call(C, 'GET', `/api/rooms/${bySource.roomId}/solutions`, { as: 'alice' }), 'owner solutions');
+      assert.ok(sol.question.approach && sol.question.solutions.length > 0, 'solutions come from the source');
+      assert.equal((await call(C, 'GET', `/api/rooms/${bySource.roomId}/solutions`, { as: 'carol' })).status, 403);
+      assert.equal((await call(C, 'POST', '/api/v1/rooms', { key, body: { problem: { source: 'not-mine', id: 'two-sum' } } })).status, 404);
+
+      // Or it sends the whole problem, with its own solution code.
       const r = ok(await call(C, 'POST', '/api/v1/rooms', { key, body: {
         name: 'Anagram interview', language: 'python', access: 'invite', invitees: ['carol@test.example'],
         problem: {
-          title: q.title, difficulty: q.difficulty, tags: [q.topicLabel], statement: `Decide whether t is an anagram of s.\n\nStatement: ${q.problemUrl}`,
+          title: 'Valid Anagram', difficulty: 'Easy', statement: 'Decide whether t is an anagram of s.',
           examples: [{ input: '"anagram"\n"nagaram"', output: 'true' }],
-          source: { name: 'Codegrill', id: q.id, url: q.url },
-          solutions: [{ language: 'python', label: 'Python', code: pushedCode, url: q.solutions.find((s) => s.language === 'python')?.url }],
+          source: { name: 'Codegrill', id: 'valid-anagram', url: 'https://codegrill.vercel.app/problems?problem=valid-anagram' },
+          solutions: [{ language: 'python', label: 'Python', code: pushedCode }],
         },
       } }), 'create room');
       pushedRoom = r.roomId;
@@ -274,9 +303,10 @@ async function main() {
       assert.equal((await call(C, 'GET', '/api/v1/me')).status, 401);
       const ro = ok(await call(C, 'POST', '/api/integrations/keys', { as: 'alice', body: { name: 'read only', scopes: ['rooms:read'] } }), 'ro key');
       assert.equal((await call(C, 'PUT', `/api/v1/rooms/${pushedRoom}/problem`, { key: ro.key, body: { problem: { title: 'x' } } })).status, 403);
-      const carolKey = ok(await call(C, 'POST', '/api/integrations/keys', { as: 'carol', body: { name: 'carol' } }), 'carol key');
-      assert.equal((await call(C, 'GET', `/api/v1/rooms/${pushedRoom}/problem`, { key: carolKey.key })).status, 404, "someone else's key can't read the room");
-      assert.equal((await call(C, 'PUT', `/api/v1/rooms/${room}/problem`, { key: carolKey.key, body: { problem: { title: 'Hijack' } } })).status, 404, "nor change the interview room");
+      const daveKey = ok(await call(C, 'POST', '/api/integrations/keys', { as: 'dave', body: { name: 'dave' } }), 'dave key');
+      assert.equal((await call(C, 'GET', `/api/v1/rooms/${pushedRoom}/problem`, { key: daveKey.key })).status, 404, "someone else's key can't read the room");
+      assert.equal((await call(C, 'PUT', `/api/v1/rooms/${room}/problem`, { key: daveKey.key, body: { problem: { title: 'Hijack' } } })).status, 404, 'nor change the interview room');
+      assert.equal((await call(C, 'POST', '/api/v1/rooms', { key: daveKey.key, body: { problem: { source: SOURCE_ID, id: 'two-sum' } } })).status, 404, "nor use alice's source");
       const keys = ok(await call(C, 'GET', '/api/integrations/keys', { as: 'alice' }), 'keys');
       const id = keys.keys.find((k) => k.name === 'Codegrill e2e').id;
       ok(await call(C, 'DELETE', `/api/integrations/keys/${id}`, { as: 'alice' }), 'revoke');
@@ -311,7 +341,11 @@ async function browserChecks(C) {
       await alice.click('[data-e2e-user="alice"]');
       await alice.waitFor('location.pathname === "/dashboard"', { what: 'signed in' });
       await alice.goto(`${C}/editor/${roomId}?import=${SOURCE_ID}:two-sum`);
-      await alice.waitFor('document.querySelector(\'[data-card="problem"] .pb-view\')?.innerText.includes("two-sum")', { timeout: 40000, what: 'imported problem' });
+      await alice.waitFor('document.querySelector(\'[data-card="problem"] .pb-view\')?.innerText.includes("two-sum")', { timeout: 40000, what: 'imported problem' })
+        .catch(async (e) => {
+          const card = await alice.eval('(document.querySelector(\'[data-card="problem"]\')?.innerText || "no problem card").slice(0, 400)');
+          throw new Error(`${e.message}\n       problem card: ${JSON.stringify(card)}\n       url: ${await alice.eval('location.href')}`);
+        });
       await alice.waitFor('!new URLSearchParams(location.search).has("import")', { what: 'import param removed' });
       await alice.waitFor('!!document.querySelector(".ps-sol-toggle")', { timeout: 15000, what: 'solution bar for the room owner' });
       await alice.click('.ps-sol-toggle');
@@ -333,7 +367,7 @@ async function browserChecks(C) {
     });
     await check('browser: the Problem card searches Codegrill and imports a pick', async () => {
       await alice.click('[data-card="problem"] button[aria-label="Import problem"]');
-      await alice.click('.pb-import-from button', 'Codegrill');
+      await alice.click('.pb-sources button', 'Codegrill');
       await alice.fill('input[aria-label="Search Codegrill"]', 'valid anagram');
       await alice.waitFor('!!document.querySelector(\'button[aria-label="Import Valid Anagram"]\')', { timeout: 15000, what: 'search result' });
       await alice.screenshot(join(shots, '03-picker.png'));
@@ -341,15 +375,36 @@ async function browserChecks(C) {
       await alice.waitFor('document.querySelector(\'[data-card="problem"] .pb-view\')?.innerText.includes("valid-anagram")', { timeout: 30000, what: 'imported pick' });
       await guest.waitFor('document.querySelector(\'[data-card="problem"] .pb-view\')?.innerText.includes("valid-anagram")', { timeout: 15000, what: 'guest sees the new problem' });
     });
-    await check('browser: Settings > API keys creates a key and shows it once', async () => {
-      await alice.goto(`${C}/settings?section=api`);
+    await check('browser: Settings > Integrations lists the source and creates a key shown once', async () => {
+      await alice.goto(`${C}/settings?section=integrations`);
+      await alice.waitFor('document.querySelector(\'[aria-label="Your problem sources"]\')?.innerText.includes("Codegrill")', { what: 'source listed' });
       await alice.fill('input[aria-label="API key name"]', 'Browser key');
-      await alice.click('.ak-form button[type="submit"]');
+      await alice.click('.ig-form button[type="submit"]');
       const shown = await alice.waitFor('document.querySelector(\'[aria-label="New API key"]\')?.innerText', { what: 'new key' });
       assert.match(shown, /^ucl_/);
-      await alice.screenshot(join(shots, '04-api-key.png'));
-      await alice.click('.ak-new button', 'Done');
+      await alice.screenshot(join(shots, '04-integrations.png'));
+      await alice.click('.ig-new button', 'Done');
       await alice.waitFor('document.querySelector(\'[aria-label="Your API keys"]\')?.innerText.includes("Browser key") && !document.body.innerText.includes(' + JSON.stringify(shown) + ')', { what: 'listed without the key' });
+    });
+    await check('browser: Settings sections switch on click and stay (also from a ?section= link)', async () => {
+      await alice.goto(`${C}/settings?section=integrations`);
+      await alice.waitFor('!!document.querySelector(\'[aria-label="Your problem sources"]\')', { what: 'integrations open' });
+      for (const name of ['Appearance', 'Notifications', 'Integrations', 'Profile', 'Security']) {
+        await alice.eval(`[...document.querySelectorAll(".g-index button")].find((b) => b.querySelector("span:last-child")?.textContent.trim() === ${JSON.stringify(name)}).click(); 1`);
+        await sleep(400);
+        const current = await alice.eval('document.querySelector(".g-index button[aria-current=page] span:last-child")?.textContent.trim()');
+        assert.equal(current, name, `clicked ${name}, showing ${current}`);
+      }
+    });
+    const carol = await browser.newPage();
+    await check('browser: a Free user has no Integrations section', async () => {
+      await carol.goto(`${C}/login`);
+      await carol.click('[data-e2e-user="carol"]');
+      await carol.waitFor('location.pathname === "/dashboard"', { what: 'signed in' });
+      await carol.goto(`${C}/settings`);
+      await carol.waitFor('!!document.querySelector(".g-index")', { what: 'settings' });
+      await sleep(1500);
+      assert.equal(await carol.eval('[...document.querySelectorAll(".g-index button")].some((b) => b.textContent.includes("Integrations"))'), false);
     });
     log(`  screenshots: ${shots}`);
   } finally { await browser.close(); }
